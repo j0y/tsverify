@@ -325,10 +325,11 @@ meaning:
 | `s.length`, `s[i]`, `s.charCodeAt(i)` | `i` proved in range (JS would give `undefined` / `NaN`) |
 | `a + b`, `s += t`, `` `${x}` `` | proved under the length limit; template pieces are strings, Ints (decimal, as JS prints them) and booleans |
 | `s.slice(start, end?)` | proved `0 <= start <= end <= length` (JS clamps, and counts negative indexes from the end) |
-| `s.indexOf(t)` | an `Int<-1, …>`: the proof makes callers handle `-1` |
 | `s.includes(t)`, `s.startsWith(t)`, `s.endsWith(t)`, `===` | |
 
-Not supported: `<` on strings, case conversion and anything locale- or
+Not supported: `indexOf`, `lastIndexOf` and `search`, which return -1 when
+nothing matches (use `includes`, `startsWith`, `endsWith` or a loop),
+`<` on strings, case conversion and anything locale- or
 Unicode-table-dependent (`toUpperCase("ß")` is `"SS"`), `trim`, `split`,
 `replace`, regular expressions, `Number(s)` / `parseInt` (parse digits with
 `charCodeAt`, as in `examples/strings.verified.ts`), and `+` between a string

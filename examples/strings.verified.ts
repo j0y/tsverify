@@ -33,9 +33,11 @@ export function greet(name: string): string | undefined {
 /** The first word: everything before the first space. */
 export function firstWord(s: string): string {
   ensures((r: string) => r.length <= s.length);
-  const i = s.indexOf(" ");
-  if (i < 0) return s;
-  return s.slice(0, i);
+  for (let i = 0; i < s.length; i++) {
+    invariant(0 <= i && i <= s.length);
+    if (s[i] === " ") return s.slice(0, i);
+  }
+  return s;
 }
 
 export function initial(s: string): string | undefined {

@@ -179,7 +179,8 @@ function TSV_Slice(s: JsString, i: int, j: int): JsString
 predicate TSV_StartsWith(s: JsString, t: JsString) { |t| <= |s| && s[..|t|] == t }
 predicate TSV_EndsWith(s: JsString, t: JsString) { |t| <= |s| && s[|s| - |t|..] == t }
 predicate TSV_OccursAt(s: JsString, t: JsString, k: int) { 0 <= k && k + |t| <= |s| && s[k..k + |t|] == t }
-// JS indexOf: the first position where t occurs, or -1.
+// JS indexOf: the first position where t occurs, or -1. Only \`includes\` uses
+// it: \`indexOf\` itself is outside the subset, because -1 is easy to misuse.
 function TSV_IndexOf(s: JsString, t: JsString, from: nat): (r: int)
   decreases |s| - from
   ensures -1 <= r <= |s|
@@ -2221,8 +2222,13 @@ export class Translator {
         return `TSV_Slice(${s}, ${this.intExpr(args[0]!, c)}, ${end})`;
       }
       case "indexOf":
-        n(1);
-        return `TSV_IndexOf(${s}, ${this.stringExpr(args[0]!, c)}, 0)`;
+      case "lastIndexOf":
+      case "search":
+        throw new Unsupported(
+          callee.name,
+          `\`${name}\` returns -1 when nothing matches, a number that is easy to misuse (\`slice(-1)\` reads from the end); ` +
+            "use `includes`, `startsWith` or `endsWith`, or a loop over `s[i]`",
+        );
       case "includes":
         n(1);
         return `(TSV_IndexOf(${s}, ${this.stringExpr(args[0]!, c)}, 0) >= 0)`;

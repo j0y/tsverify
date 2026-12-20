@@ -256,3 +256,7 @@ export function sorted(xs: readonly Nat[]): readonly Nat[] {
 export function collect(xs: readonly Nat[]): readonly Nat[] {
   return xs.reduce((acc: readonly Nat[], x) => [...acc, x], [] as readonly Nat[]); // expect: `reduce` can't build an array
 }
+
+export function spaceAt(s: string): SafeInt {
+  return s.indexOf(" ") as SafeInt; // expect: `indexOf` returns -1 when nothing matches
+}
