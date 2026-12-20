@@ -125,6 +125,10 @@ comparisons, `=== undefined`, `??`, `as Int<…>`. Calls: functions in the same
 file, `Math.floor/abs/min/max`. Anything else is reported as outside the
 subset.
 
+No recursion, direct or mutual: Dafny can prove that recursion terminates,
+but not that it fits in the JS call stack, so a valid input could still
+throw `RangeError: Maximum call stack size exceeded`. Use a loop.
+
 `T | undefined` follows TypeScript's narrowing: after
 `if (x === undefined) return …;`, `x` is a `T`. TypeScript doesn't keep that
 narrowing inside a `forall` arrow for a `let` variable that the loop

@@ -1,5 +1,5 @@
 // Constructs outside the verified subset are rejected before any proof runs.
-import { type Int, type SafeInt, requires } from "tsverify";
+import { type Int, type Nat, type SafeInt, decreases, requires } from "tsverify";
 
 export function parse(s: string): SafeInt { // expect: type `string` is not in the verified subset
   return JSON.parse(s);
@@ -43,4 +43,28 @@ export function bumpMaybe(x: SafeInt | undefined): SafeInt | undefined {
   let y = x;
   if (y !== undefined) y++; // expect: `++`/`--` on a `T | undefined` variable
   return y;
+}
+
+// A valid Nat like 1_000_000 would overflow the JS call stack, though it terminates.
+export function countDown(n: Nat): Nat {
+  if (n === 0) return 0 as Nat;
+  const r = countDown((n - 1) as Nat); // expect: `countDown` calls itself: recursion is not in the verified subset
+  return r;
+}
+
+export function isEven(n: Nat): boolean {
+  if (n === 0) return true;
+  const r = isOdd((n - 1) as Nat); // expect: `isOdd` calls back into `isEven`
+  return r;
+}
+
+function isOdd(n: Nat): boolean {
+  if (n === 0) return false;
+  const r = isEven((n - 1) as Nat); // expect: `isEven` calls back into `isOdd`
+  return r;
+}
+
+export function measured(n: Nat): Nat {
+  decreases(n); // expect: `decreases` on a function is for recursion
+  return n;
 }

@@ -242,6 +242,7 @@ export class Translator {
       if (this.exportedNames.has(fi.decl.name!.text)) fi.exported = true;
     }
     this.classifyFunctions();
+    this.rejectRecursion();
 
     // Pass 2: constants and function bodies.
     for (const st of this.sf.statements) {
@@ -437,6 +438,44 @@ export class Translator {
     }
   }
 
+  /**
+   * Recursion, direct or mutual, is outside the subset: Dafny proves it
+   * terminates, but not that it fits in the JS call stack, so a valid input
+   * can still throw `RangeError: Maximum call stack size exceeded`.
+   */
+  private rejectRecursion(): void {
+    const reaches = (from: FnInfo, to: FnInfo): boolean => {
+      const seen = new Set<FnInfo>();
+      const stack = [from];
+      for (let fi = stack.pop(); fi; fi = stack.pop()) {
+        if (fi === to) return true;
+        if (seen.has(fi)) continue;
+        seen.add(fi);
+        stack.push(...this.callees(fi.decl.body!));
+      }
+      return false;
+    };
+    for (const fi of this.fns.values()) {
+      const visit = (n: ts.Node) => {
+        if (ts.isCallExpression(n)) {
+          const callee = this.userFunction(n.expression);
+          if (callee && reaches(callee, fi)) {
+            const name = (f: FnInfo) => f.decl.name!.text;
+            const how = callee === fi ? `\`${name(fi)}\` calls itself` : `\`${name(callee)}\` calls back into \`${name(fi)}\``;
+            this.problems.push({
+              node: n,
+              message:
+                `${how}: recursion is not in the verified subset (it can overflow the JS call stack ` +
+                "even when it terminates); use a loop",
+            });
+          }
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(fi.decl.body!);
+    }
+  }
+
   private isFunctional(s: ts.Statement): boolean {
     if (ts.isVariableStatement(s)) return (s.declarationList.flags & ts.NodeFlags.Const) !== 0;
     if (ts.isReturnStatement(s)) return true;
@@ -541,7 +580,9 @@ export class Translator {
         }
         clauses.push(this.mark(s, `  requires ${this.boolExpr(arg, base)}`));
       }
-      if (kind === "decreases") clauses.push(this.mark(s, `  decreases ${call.arguments.map((a) => this.expr(a, base)).join(", ")}`));
+      if (kind === "decreases") {
+        throw new Unsupported(s, "`decreases` on a function is for recursion, which is not in the verified subset; it belongs in loops");
+      }
       if (kind === "ensures") {
         if (!ts.isArrowFunction(arg) || ts.isBlock(arg.body) || arg.parameters.length > 1) {
           throw new Unsupported(arg, "ensures takes an arrow function: ensures((r: T) => condition)");
