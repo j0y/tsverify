@@ -117,6 +117,13 @@ contract, which the optional lint rules catch.
 Contracts are exact math (no overflow inside them), like SPARK's
 overflow-eliminated mode.
 
+Multiplying two variables (`qty * price`) is nonlinear, which the solver
+can't bound by itself. tsverify bounds the product with the factors' `Int`
+ranges, so `Int<0, 1000> * Int<0, 1_000_000>` is proved to fit
+`Int<0, 1_000_000_000>`. A wide factor gives a wide bound: check it and
+narrow it first, as `scaled` in `examples/ok.verified.ts` does with
+`const small = x as Int<-1_000_000_000, 1_000_000_000>`.
+
 ## The subset
 Types: `Int<Lo, Hi>` with any safe-integer bounds (plus `SafeInt` and
 `Nat`), `boolean`, `string`, `readonly T[]`, readonly records, tagged unions

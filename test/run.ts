@@ -10,6 +10,7 @@ import { isVerifiedPath, proveFiles } from "../src/check.ts";
 import { runPrelude, verifyFile, verifyPrelude } from "../src/verify.ts";
 import { first, half, scoreAt, warmest } from "../examples/caller.ts";
 import {
+  area,
   avg,
   type Cents,
   type Celsius,
@@ -19,8 +20,11 @@ import {
   lastOr,
   type Percent,
   Percent as PercentRange,
+  scaled,
   splitEvenly,
   total,
+  triangle,
+  withTax,
 } from "../examples/ok.verified.ts";
 import { command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, spaces } from "../examples/strings.verified.ts";
 import { type Action, biggerStep, isEdit, reduce, setTo, START, weight } from "../examples/unions.verified.ts";
@@ -202,6 +206,10 @@ test("verified code runs as plain TypeScript", () => {
   assert.equal(lastOr(ps, 99 as Percent), 30);
   assert.equal(lastOr([], 99 as Percent), 99);
   assert.deepEqual([half, warmest, first, scoreAt(2), scoreAt(3)], [80, 0, 10, 30, undefined]);
+  assert.deepEqual([area(-50 as Int<-50, 30>, -7 as Int<-7, 20>), area(30 as Int<-50, 30>, 20 as Int<-7, 20>)], [350, 600]);
+  assert.deepEqual([scaled(-1_000_000_000 as SafeInt, 1000 as Int<0, 1000>), scaled(1_000_000_001 as SafeInt, 1 as Int<0, 1000>)], [-1e12, undefined]);
+  assert.equal(withTax(1000 as Int<0, 1000>, 3 as Int<1, 3>), 3000);
+  assert.equal(triangle(1000 as Int<0, 1000>, 100 as Int<0, 100>), 100_000);
 });
 
 test("verified records run as plain objects", () => {

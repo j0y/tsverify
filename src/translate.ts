@@ -71,6 +71,21 @@ function TSV_Sub(a: int, b: int): int
 function TSV_Mul(a: int, b: int): int
   requires TSV_Safe(a * b) # \`*\` may leave the safe integer range ±(2^53 − 1)
 { a * b }
+lemma TSV_MulLe(x: int, y: int, z: int)
+  requires x <= y && z >= 0
+  ensures x * z <= y * z
+{
+  assert (y - x) * z >= 0;
+}
+// Called at each \`a * b\` with a's range as literals: then al * b and ah * b
+// are linear, which the solver handles, unlike a * b itself.
+lemma TSV_MulBetween(a: int, b: int, al: int, ah: int)
+  requires al <= a <= ah # internal: a factor's range doesn't match its type
+  ensures b >= 0 ==> al * b <= a * b <= ah * b
+  ensures b < 0 ==> ah * b <= a * b <= al * b
+{
+  if b >= 0 { TSV_MulLe(al, a, b); TSV_MulLe(a, ah, b); } else { TSV_MulLe(al, a, -b); TSV_MulLe(a, ah, -b); }
+}
 function TSV_Div(a: int, b: int): int
   requires b != 0 # possible division by zero
   requires a % b == 0 # \`/\` may produce a fraction; use Math.floor(a / b) for integer division
@@ -1110,6 +1125,36 @@ export class Translator {
     throw new Unsupported(at, `type \`${this.checker.typeToString(t)}\` is not in the verified subset`);
   }
 
+  /**
+   * `a * b` of two variables is nonlinear, which the solver can't bound. When
+   * a factor has an `Int<Lo, Hi>` type, a lemma bounds the product between
+   * `Lo * b` and `Hi * b`, which are linear. Its `requires` is proved like any
+   * other, so the TS type is only a hint.
+   */
+  private mul(le: ts.Expression, l: string, re: ts.Expression, r: string): string {
+    const lr = this.rangeOf(this.typeOf(le));
+    const rr = this.rangeOf(this.typeOf(re));
+    // A constant factor keeps the product linear: nothing to add.
+    if ((lr && lr[0] === lr[1]) || (rr && rr[0] === rr[1])) return `TSV_Mul(${l}, ${r})`;
+    // The narrower range gives the tighter linear bounds.
+    const useLeft = lr && (!rr || lr[1] - lr[0] <= rr[1] - rr[0]);
+    if (useLeft) return `(TSV_MulBetween(${l}, ${r}, ${lr[0]}, ${lr[1]}); TSV_Mul(${l}, ${r}))`;
+    if (rr) return `(TSV_MulBetween(${r}, ${l}, ${rr[0]}, ${rr[1]}); TSV_Mul(${l}, ${r}))`;
+    return `TSV_Mul(${l}, ${r})`;
+  }
+
+  /** The range of an `Int<Lo, Hi>` or a number literal type. */
+  private rangeOf(t: ts.Type): [number, number] | undefined {
+    if (t.isNumberLiteral()) return [t.value, t.value];
+    for (const p of t.getProperties()) {
+      if (!String(p.escapedName).startsWith("__@IntBrand")) continue;
+      const brand = this.checker.getTypeOfSymbol(p);
+      const values = (brand.isUnion() ? brand.types : [brand]).flatMap((x) => (x.isNumberLiteral() ? [x.value] : []));
+      if (values.length) return [Math.min(...values), Math.max(...values)];
+    }
+    return undefined;
+  }
+
   private exprStatement(e: ts.Expression, c: Ctx): string {
     const lib = this.libCall(e);
     if (lib === "assert") {
@@ -1144,6 +1189,7 @@ export class Translator {
         return `${target} := ${this.mark(e, `TSV_Concat(${target}, ${this.stringExpr(e.right, c)})`)};`;
       }
       const f = ops[e.operatorToken.kind];
+      if (f === "TSV_Mul") return `${target} := ${this.mark(e, this.mul(e.left, target, e.right, this.intExpr(e.right, c)))};`;
       if (f) return `${target} := ${this.mark(e, `${f}(${target}, ${this.expr(e.right, c)})`)};`;
     }
     if ((ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) &&
@@ -1672,7 +1718,9 @@ export class Translator {
       const l = this.intExpr(e.left, c);
       const r = this.intExpr(e.right, c);
       // Specs are exact math (like SPARK's overflow-eliminated mode for assertions).
-      return c.spec ? `(${l} ${a[1]} ${r})` : `${a[0]}(${l}, ${r})`;
+      if (c.spec) return `(${l} ${a[1]} ${r})`;
+      if (op === K.AsteriskToken) return this.mul(e.left, l, e.right, r);
+      return `${a[0]}(${l}, ${r})`;
     }
     if (op === K.SlashToken) {
       if (c.spec) throw new Unsupported(e, "use Math.floor(a / b) for division in contracts");

@@ -27,6 +27,11 @@ export function addOne(item: Item): Item {
   return { ...item, qty: (item.qty + 1) as Qty };
 }
 
+/** Both factors are variables: their `Int` ranges bound the product. */
+export function lineCost(qty: Qty, unitPrice: Int<0, 1_000_000>): Int<0, 1_000_000_000> {
+  return (qty * unitPrice) as Int<0, 1_000_000_000>;
+}
+
 /** The cart total, or `undefined` for carts too big to sum safely. */
 export function cartTotal(cart: Cart): Int<0, 1_000_000_000> | undefined {
   if (cart.items.length > 10) return undefined;

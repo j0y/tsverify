@@ -115,3 +115,13 @@ export function tail(s: string, from: Nat): string {
 export function twice(s: string): string {
   return s + s; // expect: may make a string longer than
 }
+
+/** Two safe integers can multiply past 2^53. */
+export function square(x: SafeInt): SafeInt {
+  return (x * x) as SafeInt; // expect: `*` may leave the safe integer range
+}
+
+/** 100 * 100 is 10000, one past the range. */
+export function tooTight(a: Int<0, 100>, b: Int<0, 100>): Int<0, 9999> {
+  return (a * b) as Int<0, 9999>; // expect: outside Int<0, 9999>
+}

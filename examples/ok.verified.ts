@@ -103,3 +103,34 @@ export function lastOr(xs: readonly Percent[], fallback: Percent): Percent {
   const last = get(xs, (xs.length - 1) as Nat);
   return last ?? fallback;
 }
+
+/** Multiplying two variables: their `Int` ranges bound the product, signs included. */
+export function area(w: Int<-50, 30>, h: Int<-7, 20>): Int<-1000, 600> {
+  return (w * h) as Int<-1000, 600>;
+}
+
+/** A wide value is narrowed first, so its range can bound the product. */
+export function scaled(x: SafeInt, factor: Int<0, 1000>): SafeInt | undefined {
+  if (x < -1_000_000_000 || x > 1_000_000_000) return undefined;
+  const small = x as Int<-1_000_000_000, 1_000_000_000>;
+  return (small * factor) as SafeInt;
+}
+
+/** `*=` on a plain variable: the other factor's range bounds the product. */
+export function withTax(base: Int<0, 1000>, rate: Int<1, 3>): Int<0, 3000> {
+  let total = 0;
+  total += base;
+  total *= rate;
+  return total as Int<0, 3000>;
+}
+
+/** A factor with no declared range (a loop counter), bounded by its invariant. */
+export function triangle(step: Int<0, 1000>, n: Int<0, 100>): Int<0, 100_000> {
+  let last = 0;
+  for (let i = 0; i <= n; i++) {
+    invariant(0 <= i && i <= n + 1);
+    invariant(0 <= last && last <= 1000 * n);
+    last = i * step;
+  }
+  return last as Int<0, 100_000>;
+}
