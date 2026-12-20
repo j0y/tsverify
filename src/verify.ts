@@ -186,6 +186,7 @@ function explain(
   const m = e.message;
 
   if (/index out of range/.test(m)) return "index may be out of range";
+  if (/TSV_value/.test(m)) return "value may be `undefined` here";
   if (/subset type constraint|subset constraints/.test(m)) return `value may be outside ${typeName(m)}`;
   if (/precondition/.test(m)) {
     if (hints.length) return [...new Set(hints)].join("; ");

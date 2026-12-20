@@ -31,7 +31,7 @@ export function divide(a: Cents, b: Int<-1000, 1000>): Cents {
   return Math.floor(a / b) as Cents; // expect: divisor may be zero or negative
 }
 
-export function clampWrong(x: SafeInt, lo: Celsius, hi: Celsius): SafeInt {
+function clampWrong(x: SafeInt, lo: Celsius, hi: Celsius): SafeInt {
   requires(lo <= hi);
   ensures((r: SafeInt) => lo <= r && r <= hi);
   if (x < lo) return lo as SafeInt;
@@ -52,3 +52,19 @@ export function narrow(x: Percent): Celsius {
 }
 
 export const TOO_HOT: readonly Celsius[] = [20 as Celsius, 70 as Celsius]; // expect: outside Celsius
+
+function maybeFirst(xs: readonly Percent[]): Percent | undefined {
+  if (xs.length === 0) return undefined;
+  return xs[0];
+}
+
+export function firstOrIndex(xs: readonly Percent[]): Percent {
+  const v = maybeFirst(xs);
+  if (v !== undefined) return v;
+  return xs[0]; // expect: index may be out of range
+}
+
+export function alwaysSome(xs: readonly Percent[]): Percent | undefined {
+  ensures((r: Percent | undefined) => r !== undefined);
+  return maybeFirst(xs); // expect: postcondition
+}

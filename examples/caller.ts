@@ -30,14 +30,12 @@ export function averageOf(a: string, b: string): Percent | "invalid" {
 }
 
 export function warmestOf(xs: readonly number[]): Celsius | undefined {
-  const c = xs.filter((x) => Celsius.is(x));
-  return c.length > 0 ? hottest(c) : undefined;
+  return hottest(xs.filter((x) => Celsius.is(x))); // undefined for no valid readings
 }
 
 export function scoreAt(i: number): Percent | undefined {
   const n = Nat.from(i);
-  if (n === undefined || n >= SAMPLE_SCORES.length) return undefined;
-  return get(SAMPLE_SCORES, n); // verified `get` needs i < length: checked above
+  return n === undefined ? undefined : get(SAMPLE_SCORES, n); // get accepts any Nat
 }
 
 export const first = SAMPLE_SCORES.at(0); // Percent | undefined

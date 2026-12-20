@@ -1,7 +1,7 @@
 // Golden tests: every line marked `// expect: <text>` must get a diagnostic
 // containing <text>, and no unmarked line may get one.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { ESLint } from "eslint";
 import { type Int, type Nat, type SafeInt } from "tsverify";
@@ -16,7 +16,7 @@ import {
   clamp,
   get,
   hottest,
-  lastPercent,
+  lastOr,
   type Percent,
   Percent as PercentRange,
   splitEvenly,
@@ -64,6 +64,19 @@ test("tsc rejects unchecked Ints", () => {
   golden(file, got);
 });
 
+test("the README's verified example is proved", () => {
+  const readme = readFileSync("README.md", "utf8");
+  const code = /\/\/ grades\.verified\.ts: proved\n([\s\S]*?)```/.exec(readme)?.[1];
+  assert.ok(code, "README example not found");
+  const file = "examples/tsc-errors/readme.verified.ts"; // outside the tsconfig project
+  writeFileSync(file, code);
+  try {
+    assert.deepEqual(verifyFile(file).diagnostics, []);
+  } finally {
+    rmSync(file);
+  }
+});
+
 test("only *.verified.ts files are proved", () => {
   assert.equal(isVerifiedPath("src/grades.verified.ts"), true);
   assert.equal(isVerifiedPath("src/grades.verified.mts"), true);
@@ -100,12 +113,18 @@ test("lint skips *.verified.ts files, whose casts and indexes are proved", async
 
 test("verified code runs as plain TypeScript", () => {
   assert.equal(avg(99 as Percent, 100 as Percent), 99);
-  assert.equal(get([10, 20, 30] as unknown as Percent[], 2 as Nat), 30);
+  const ps = [10, 20, 30] as unknown as Percent[];
+  assert.equal(get(ps, 2 as Nat), 30);
+  assert.equal(get(ps, 3 as Nat), undefined);
   assert.equal(clamp(500 as SafeInt, -10 as Celsius, 40 as Celsius), 40);
+  assert.equal(clamp(5 as SafeInt, 40 as Celsius, -10 as Celsius), undefined);
   assert.equal(splitEvenly(-1000 as Cents, 3 as Int<1, 1000>), -334);
   assert.equal(hottest([3, -1, 42, 7] as unknown as Celsius[]), 42);
+  assert.equal(hottest([]), undefined);
   assert.equal(total([10_000_000_000, 10_000_000_000] as unknown as Cents[]), 20_000_000_000);
-  assert.equal(lastPercent([1, 2, 3] as unknown as Percent[]), 3);
+  assert.equal(total(new Array<Cents>(1001).fill(1 as Cents)), undefined);
+  assert.equal(lastOr(ps, 99 as Percent), 30);
+  assert.equal(lastOr([], 99 as Percent), 99);
   assert.deepEqual([half, warmest, first, scoreAt(2), scoreAt(3)], [80, 0, 10, 30, undefined]);
 });
 

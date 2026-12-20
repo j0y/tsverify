@@ -1,5 +1,7 @@
 // Every function here is proved free of runtime errors: no out-of-range index,
-// no integer leaving its declared range, no reachable `throw`.
+// no integer leaving its declared range, no reachable `throw`. Exported
+// functions accept every input their types allow (no `requires`), because
+// unverified callers can't be held to one; "no answer" is `undefined`.
 import {
   type Int,
   type Nat,
@@ -32,16 +34,17 @@ export function avg(a: Percent, b: Percent): Percent {
   return Math.floor((a + b) / 2) as Percent;
 }
 
-/** Safe indexing: the caller must prove `i` is in range. */
-export function get(xs: readonly Percent[], i: Nat): Percent {
-  requires(i < xs.length);
+/** Indexing that accepts every index: out of range means no answer. */
+export function get(xs: readonly Percent[], i: Nat): Percent | undefined {
+  if (i >= xs.length) return undefined;
   return xs[i];
 }
 
 /** Clamping any integer into a narrow range yields that range's type. */
-export function clamp(x: SafeInt, lo: Celsius, hi: Celsius): Celsius {
-  requires(lo <= hi);
-  ensures((r: Celsius) => lo <= r && r <= hi);
+export function clamp(x: SafeInt, lo: Celsius, hi: Celsius): Celsius | undefined {
+  ensures((r: Celsius | undefined) => (r === undefined) === (lo > hi));
+  ensures((r: Celsius | undefined) => r === undefined || (lo <= r && r <= hi));
+  if (lo > hi) return undefined; // an empty range has no answer
   if (x < lo) return lo;
   if (x > hi) return hi;
   return x as Celsius; // a cast is a proof obligation: proved by the two ifs
@@ -56,7 +59,11 @@ export function splitEvenly(total: Cents, people: Int<1, 1000>): Cents {
   return Math.floor(total / people) as Cents;
 }
 
-export function hottest(readings: readonly Celsius[]): Celsius {
+/**
+ * Not exported, so it may require: every call in this file is proved to meet
+ * `readings.length > 0`.
+ */
+function hottestOf(readings: readonly Celsius[]): Celsius {
   requires(readings.length > 0);
   ensures((r: Celsius) =>
     forall((k: number) => implies(0 <= k && k < readings.length, readings[k] <= r)),
@@ -70,9 +77,17 @@ export function hottest(readings: readonly Celsius[]): Celsius {
   return best;
 }
 
-/** Summing is safe only for a bounded number of items. */
-export function total(items: readonly Cents[]): Int<-10_000_000_000_000, 10_000_000_000_000> {
-  requires(items.length <= 1000);
+/** Exported, so it accepts every input: an empty list has no hottest reading. */
+export function hottest(readings: readonly Celsius[]): Celsius | undefined {
+  ensures((r: Celsius | undefined) => (r === undefined) === (readings.length === 0));
+  if (readings.length === 0) return undefined;
+  const best = hottestOf(readings);
+  return best;
+}
+
+/** Summing is safe only for a bounded number of items; more has no answer. */
+export function total(items: readonly Cents[]): Int<-10_000_000_000_000, 10_000_000_000_000> | undefined {
+  if (items.length > 1000) return undefined;
   let sum = 0;
   for (let i = 0; i < items.length; i++) {
     invariant(0 <= i && i <= items.length);
@@ -82,8 +97,9 @@ export function total(items: readonly Cents[]): Int<-10_000_000_000_000, 10_000_
   return sum as Int<-10_000_000_000_000, 10_000_000_000_000>;
 }
 
-/** Calls are checked against the callee's contract. */
-export function lastPercent(xs: readonly Percent[]): Percent {
-  requires(xs.length > 0);
-  return get(xs, (xs.length - 1) as Nat);
+/** Results of other functions flow through; `??` supplies a default. */
+export function lastOr(xs: readonly Percent[], fallback: Percent): Percent {
+  if (xs.length === 0) return fallback;
+  const last = get(xs, (xs.length - 1) as Nat);
+  return last ?? fallback;
 }

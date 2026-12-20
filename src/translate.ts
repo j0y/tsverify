@@ -68,6 +68,8 @@ function TSV_Mod(a: int, b: int): int
 function TSV_Abs(a: int): int { if a < 0 then -a else a }
 function TSV_Min(a: int, b: int): int { if a <= b then a else b }
 function TSV_Max(a: int, b: int): int { if a >= b then a else b }
+// \`T | undefined\`: TSV_None is \`undefined\`, TSV_Some(v) is v.
+datatype TSV_Option<T> = TSV_None | TSV_Some(TSV_value: T)
 // end prelude
 `;
 
@@ -184,6 +186,9 @@ interface FnInfo {
   name: string;
   mode: "function" | "method";
   isVoid: boolean;
+  /** Declared return type, for wrapping results into `T | undefined`. */
+  returnType: ts.Type | undefined;
+  exported: boolean;
 }
 
 interface Ctx {
@@ -204,6 +209,7 @@ export class Translator {
   /** Local name → name exported by the tsverify library. */
   private libImports = new Map<string, string>();
   private tempCounter = 0;
+  private exportedNames = new Set<string>();
 
   private readonly sf: ts.SourceFile;
   private readonly checker: ts.TypeChecker;
@@ -223,9 +229,17 @@ export class Translator {
         if (ts.isTypeAliasDeclaration(st)) return chunks.push(this.typeAlias(st));
         if (ts.isFunctionDeclaration(st)) return this.collectFunction(st);
         if (ts.isVariableStatement(st)) return;
-        if (ts.isExportDeclaration(st)) return;
+        if (ts.isExportDeclaration(st)) {
+          if (st.exportClause && ts.isNamedExports(st.exportClause)) {
+            for (const el of st.exportClause.elements) this.exportedNames.add((el.propertyName ?? el.name).text);
+          }
+          return;
+        }
         throw new Unsupported(st, `top-level \`${ts.SyntaxKind[st.kind]}\` is not in the verified subset`);
       });
+    }
+    for (const fi of this.fns.values()) {
+      if (this.exportedNames.has(fi.decl.name!.text)) fi.exported = true;
     }
     this.classifyFunctions();
 
@@ -295,6 +309,7 @@ export class Translator {
     const target = this.type(st.type);
     const name = dafnyName(st.name.text);
     this.aliases.set(st.name.text, name);
+    if (target.startsWith("TSV_Option<") || this.optionalAliases.has(target)) this.optionalAliases.add(name);
     this.typeNames.set(name, `${st.name.text} (${this.typeNames.get(target) ?? target})`);
     // Dafny reports the expanded type, so name the aliases next to the range.
     if (target.startsWith("Int_")) this.nameInt(target, st.name.text);
@@ -314,6 +329,8 @@ export class Translator {
   }
 
   private intAliases = new Map<string, Set<string>>();
+  /** Dafny names of type aliases that stand for `T | undefined`. */
+  private optionalAliases = new Set<string>();
 
   /** Records `alias` as a name for an Int type, for error messages. */
   private nameInt(intName: string, alias: string): string {
@@ -346,6 +363,15 @@ export class Translator {
       throw new Unsupported(node, "plain `number` is not allowed in verified code; use Int<Lo, Hi> (or SafeInt, Nat)");
     }
     if (ts.isParenthesizedTypeNode(node)) return this.type(node.type);
+    if (ts.isUnionTypeNode(node)) {
+      const rest = node.types.filter((t) => t.kind !== ts.SyntaxKind.UndefinedKeyword);
+      if (rest.length !== 1 || node.types.length === rest.length) {
+        throw new Unsupported(node, "unions are only supported as `T | undefined`");
+      }
+      const inner = this.type(rest[0]!);
+      // `(T | undefined) | undefined` is the same type in TS.
+      return inner.startsWith("TSV_Option<") || this.optionalAliases.has(inner) ? inner : `TSV_Option<${inner}>`;
+    }
     if (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword && ts.isArrayTypeNode(node.type)) {
       return `JsArray<${this.type(node.type.elementType)}>`;
     }
@@ -377,11 +403,14 @@ export class Translator {
     }
     if (decl.typeParameters) throw new Unsupported(decl, "generic functions are not supported yet");
     if (!decl.type) throw new Unsupported(decl.name, "verified functions need an explicit return type");
+    const isVoid = decl.type.kind === ts.SyntaxKind.VoidKeyword;
     this.fns.set(decl, {
       decl,
       name: dafnyName(decl.name.text),
       mode: "function",
-      isVoid: decl.type.kind === ts.SyntaxKind.VoidKeyword,
+      isVoid,
+      returnType: isVoid ? undefined : this.checker.getTypeFromTypeNode(decl.type),
+      exported: !!decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword),
     });
   }
 
@@ -469,14 +498,15 @@ export class Translator {
     // callers; verified code never calls it, so it has no Dafny counterpart.
     const decls = st.declarationList.declarations;
     if (decls.every((d) => d.initializer && this.libCall(d.initializer) === "intRange")) return "";
-    const dummy: FnInfo = { decl: undefined!, name: "", mode: "function", isVoid: false };
+    const dummy: FnInfo = { decl: undefined!, name: "", mode: "function", isVoid: false, returnType: undefined, exported: false };
     const c: Ctx = { spec: false, rename: new Map(), allowMethodCall: false, fn: dummy };
     return st.declarationList.declarations
       .map((d) => {
         if (!ts.isIdentifier(d.name) || !d.initializer) throw new Unsupported(d, "unsupported constant");
         const t = d.type ? this.type(d.type) : this.inferredType(d.initializer, d);
         if (!t) throw new Unsupported(d, "top-level constants must be integers or booleans");
-        return this.mark(d, `const ${dafnyName(d.name.text)}: ${t} := ${this.expr(d.initializer, c)}`);
+        const init = this.coerce(this.expr(d.initializer, c), d.initializer, this.declaredTypeOf(d));
+        return this.mark(d, `const ${dafnyName(d.name.text)}: ${t} := ${init}`);
       })
       .join("\n");
   }
@@ -501,7 +531,16 @@ export class Translator {
       const call = (s as ts.ExpressionStatement).expression as ts.CallExpression;
       const kind = this.libCall(call)!;
       const arg = this.oneArg(call);
-      if (kind === "requires") clauses.push(this.mark(s, `  requires ${this.boolExpr(arg, base)}`));
+      if (kind === "requires") {
+        if (fi.exported) {
+          throw new Unsupported(
+            s,
+            "exported functions are called from unverified code, which tsverify can't hold to `requires`; " +
+              "accept every input instead: return `T | undefined` when there is no answer, or narrow the parameter types",
+          );
+        }
+        clauses.push(this.mark(s, `  requires ${this.boolExpr(arg, base)}`));
+      }
       if (kind === "decreases") clauses.push(this.mark(s, `  decreases ${call.arguments.map((a) => this.expr(a, base)).join(", ")}`));
       if (kind === "ensures") {
         if (!ts.isArrowFunction(arg) || ts.isBlock(arg.body) || arg.parameters.length > 1) {
@@ -526,7 +565,9 @@ export class Translator {
     }
     const returns = ret ? ` returns (${RESULT}: ${ret})` : "";
     const header = `method ${fi.name}(${params.join(", ")})${returns}`;
-    return this.mark(d.name!, header) + "\n" + clauses.join("\n") + "\n{\n" + this.stmts(body, exec) + "}\n";
+    // Falling off the end of a function returns `undefined`, as in JS.
+    const init = this.isOptional(fi.returnType) ? `${RESULT} := TSV_None;\n` : "";
+    return this.mark(d.name!, header) + "\n" + clauses.join("\n") + "\n{\n" + init + this.stmts(body, exec) + "}\n";
   }
 
   private oneArg(call: ts.CallExpression): ts.Expression {
@@ -556,7 +597,10 @@ export class Translator {
   /** const/if/return statements → one Dafny expression. */
   private fnBody(stmts: readonly ts.Statement[], c: Ctx, owner: ts.Node): string {
     const [s, ...rest] = stmts;
-    if (!s) throw new Unsupported(owner, "not all code paths return a value");
+    if (!s) {
+      if (this.isOptional(c.fn.returnType)) return "TSV_None"; // falls off the end: undefined
+      throw new Unsupported(owner, "not all code paths return a value");
+    }
     if (ts.isBlock(s)) return this.fnBody([...s.statements, ...rest], c, owner);
     if (ts.isVariableStatement(s)) {
       const lets = s.declarationList.declarations.map((d) => this.mark(d, `var ${this.varDecl(d, c)};`));
@@ -567,9 +611,12 @@ export class Translator {
       return this.mark(s, `assert ${this.boolExpr(arg, { ...c, spec: true })};`) + "\n" + this.fnBody(rest, c, owner);
     }
     if (ts.isReturnStatement(s)) {
-      if (!s.expression) throw new Unsupported(s, "missing return value");
       if (rest.length) throw new Unsupported(rest[0]!, "unreachable code after return");
-      return this.expr(s.expression, c);
+      if (!s.expression) {
+        if (this.isOptional(c.fn.returnType)) return "TSV_None";
+        throw new Unsupported(s, "missing return value");
+      }
+      return this.coerce(this.expr(s.expression, c), s.expression, c.fn.returnType);
     }
     if (ts.isIfStatement(s)) {
       const branch = (b: readonly ts.Statement[]) => this.fnBody(this.alwaysExits(b) ? b : [...b, ...rest], c, owner);
@@ -613,8 +660,11 @@ export class Translator {
         if (s.expression) throw new Unsupported(s, "a void function cannot return a value");
         return "return;";
       }
-      if (!s.expression) throw new Unsupported(s, "missing return value");
-      return `${RESULT} := ${this.expr(s.expression, call)};\nreturn;`;
+      if (!s.expression) {
+        if (this.isOptional(c.fn.returnType)) return `${RESULT} := TSV_None;\nreturn;`;
+        throw new Unsupported(s, "missing return value");
+      }
+      return `${RESULT} := ${this.coerce(this.expr(s.expression, call), s.expression, c.fn.returnType)};\nreturn;`;
     }
     if (ts.isThrowStatement(s)) {
       // As in SPARK: a `throw` is allowed only if it is proved unreachable.
@@ -634,12 +684,18 @@ export class Translator {
     if (!ts.isIdentifier(d.name)) throw new Unsupported(d, "destructuring is not supported");
     if (!d.initializer) throw new Unsupported(d, "variables must be initialized");
     const t = d.type ? this.type(d.type) : this.inferredType(d.initializer, d);
-    return `${dafnyName(d.name.text)}${t ? `: ${t}` : ""} := ${this.expr(d.initializer, c)}`;
+    const init = this.coerce(this.expr(d.initializer, c), d.initializer, this.declaredTypeOf(d));
+    return `${dafnyName(d.name.text)}${t ? `: ${t}` : ""} := ${init}`;
   }
 
   /** Unannotated numbers are plain `int`, as in TS (not the initializer's range). */
   private inferredType(init: ts.Expression, at: ts.Node): string {
     const t = this.checker.getTypeAtLocation(init);
+    if (this.isOptional(t)) {
+      const base = (t as ts.UnionType).types.filter((x) => !(x.flags & ts.TypeFlags.Undefined));
+      if (base.every((x) => this.isNumberish(x))) return "TSV_Option<int>";
+      if (base.every((x) => this.isBoolish(x))) return "TSV_Option<bool>";
+    }
     if (this.isNumberish(t)) return "int";
     if (this.isBoolish(t)) return "bool";
     if (this.checker.isArrayType(t)) return "";
@@ -668,8 +724,12 @@ export class Translator {
         [ts.SyntaxKind.PercentEqualsToken]: "TSV_Mod",
       };
       const target = this.assignTarget(e.left);
+      const declared = this.declaredTypeOfName(e.left);
       if (e.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-        return `${target} := ${this.expr(e.right, { ...c, allowMethodCall: true })};`;
+        return `${target} := ${this.coerce(this.expr(e.right, { ...c, allowMethodCall: true }), e.right, declared)};`;
+      }
+      if (this.isOptional(declared)) {
+        throw new Unsupported(e, "compound assignment to a `T | undefined` variable: compute into a plain variable first");
       }
       const f = ops[e.operatorToken.kind];
       if (f) return `${target} := ${this.mark(e, `${f}(${target}, ${this.expr(e.right, c)})`)};`;
@@ -677,6 +737,9 @@ export class Translator {
     if ((ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) &&
         (e.operator === ts.SyntaxKind.PlusPlusToken || e.operator === ts.SyntaxKind.MinusMinusToken)) {
       const target = this.assignTarget(e.operand);
+      if (this.isOptional(this.declaredTypeOfName(e.operand))) {
+        throw new Unsupported(e, "`++`/`--` on a `T | undefined` variable: compute into a plain variable first");
+      }
       const f = e.operator === ts.SyntaxKind.PlusPlusToken ? "TSV_Add" : "TSV_Sub";
       return `${target} := ${this.mark(e, `${f}(${target}, 1)`)};`;
     }
@@ -745,6 +808,57 @@ export class Translator {
     return this.checker.getTypeAtLocation(e);
   }
 
+  // ---- `T | undefined` ------------------------------------------------------
+
+  private isOptional(t: ts.Type | undefined): boolean {
+    return !!t && t.isUnion() && t.types.some((x) => (x.flags & ts.TypeFlags.Undefined) !== 0);
+  }
+
+  /** The global `undefined`, not a variable that happens to be called that. */
+  private isUndefinedLiteral(e: ts.Expression): boolean {
+    while (ts.isParenthesizedExpression(e)) e = e.expression;
+    if (!ts.isIdentifier(e) || e.text !== "undefined") return false;
+    const decl = this.checker.getSymbolAtLocation(e)?.valueDeclaration;
+    return !decl || decl.getSourceFile() !== this.sf;
+  }
+
+  /** Declared (not narrowed) type of a variable, parameter or ensures result. */
+  private declaredTypeOfName(e: ts.Expression): ts.Type | undefined {
+    while (ts.isParenthesizedExpression(e)) e = e.expression;
+    if (!ts.isIdentifier(e) || this.isUndefinedLiteral(e)) return undefined;
+    const sym = this.checker.getSymbolAtLocation(e);
+    return sym ? this.checker.getTypeOfSymbol(sym) : undefined;
+  }
+
+  private declaredTypeOf(d: ts.VariableDeclaration): ts.Type | undefined {
+    return d.type ? this.checker.getTypeFromTypeNode(d.type) : undefined;
+  }
+
+  /** Wraps a plain value going into a `T | undefined` slot: v becomes TSV_Some(v). */
+  private coerce(d: string, src: ts.Expression, target: ts.Type | undefined): string {
+    if (!target) return d;
+    const s = this.typeOf(src);
+    const elem = (t: ts.Type) =>
+      this.checker.isArrayType(t) ? this.checker.getTypeArguments(t as ts.TypeReference)[0] : undefined;
+    const te = elem(target);
+    const se = elem(s);
+    if (te && se && !ts.isArrayLiteralExpression(src) && this.isOptional(te) !== this.isOptional(se)) {
+      throw new Unsupported(src, "an array of `T` can't be used as an array of `T | undefined` (or back); build it element by element");
+    }
+    if (this.isOptional(target) && !this.isOptional(s) && !(s.flags & ts.TypeFlags.Undefined)) return `TSV_Some(${d})`;
+    return d;
+  }
+
+  /** `e` as a TSV_Option value, whatever TS narrowed it to. */
+  private asOption(e: ts.Expression, c: Ctx): string {
+    while (ts.isParenthesizedExpression(e)) e = e.expression;
+    if (this.isUndefinedLiteral(e)) return "TSV_None";
+    if (ts.isIdentifier(e) && this.isOptional(this.declaredTypeOfName(e))) return this.mark(e, this.rawIdentifier(e, c));
+    const t = this.typeOf(e);
+    if (this.isOptional(t) || t.flags & ts.TypeFlags.Undefined) return this.expr(e, c);
+    return `TSV_Some(${this.expr(e, c)})`;
+  }
+
   private boolExpr(e: ts.Expression, c: Ctx): string {
     if (!this.isBoolish(this.typeOf(e))) {
       throw new Unsupported(e, "condition must be a boolean (no truthiness: write an explicit comparison)");
@@ -779,7 +893,10 @@ export class Translator {
     }
     if (ts.isBinaryExpression(e)) return this.binary(e, inner);
     if (ts.isConditionalExpression(e)) {
-      return `(if ${this.boolExpr(e.condition, inner)} then ${this.expr(e.whenTrue, inner)} else ${this.expr(e.whenFalse, inner)})`;
+      const t = this.typeOf(e);
+      const yes = this.coerce(this.expr(e.whenTrue, inner), e.whenTrue, t);
+      const no = this.coerce(this.expr(e.whenFalse, inner), e.whenFalse, t);
+      return `(if ${this.boolExpr(e.condition, inner)} then ${yes} else ${no})`;
     }
     if (ts.isPropertyAccessExpression(e)) {
       if (e.name.text === "length" && this.checker.isArrayType(this.typeOf(e.expression))) {
@@ -811,13 +928,29 @@ export class Translator {
           throw new Unsupported(el, "array literals may not contain spreads or holes");
         }
       }
-      return `[${e.elements.map((el) => this.expr(el, inner)).join(", ")}]`;
+      const arr = this.checker.getContextualType(e) ?? this.typeOf(e);
+      const elem = this.checker.isArrayType(arr) ? this.checker.getTypeArguments(arr as ts.TypeReference)[0] : undefined;
+      return `[${e.elements.map((el) => this.coerce(this.expr(el, inner), el, elem)).join(", ")}]`;
     }
     if (ts.isNonNullExpression(e)) throw new Unsupported(e, "`!` non-null assertions are not allowed");
     throw new Unsupported(e, `\`${ts.SyntaxKind[e.kind]}\` is not in the verified subset`);
   }
 
   private identifier(e: ts.Identifier, c: Ctx): string {
+    if (this.isUndefinedLiteral(e)) return "TSV_None";
+    const raw = this.rawIdentifier(e, c);
+    // Narrowed by TS (\`if (x !== undefined)\`): read the value. Dafny proves
+    // the read is safe, so a narrowing misread here can't make a proof wrong.
+    const declared = this.declaredTypeOfName(e);
+    const t = this.typeOf(e);
+    if (this.isOptional(declared) && !this.isOptional(t) && !(t.flags & ts.TypeFlags.Undefined)) {
+      return `${raw}.TSV_value`;
+    }
+    return raw;
+  }
+
+  /** The Dafny name of a variable, without unwrapping \`T | undefined\`. */
+  private rawIdentifier(e: ts.Identifier, c: Ctx): string {
     const renamed = c.rename.get(e.text);
     if (renamed) return renamed;
     const decl = this.checker.getSymbolAtLocation(e)?.valueDeclaration;
@@ -857,9 +990,23 @@ export class Translator {
       [K.GreaterThanEqualsToken]: ">=",
     };
     if (cmp[op]) return `(${this.intExpr(e.left, c)} ${cmp[op]} ${this.intExpr(e.right, c)})`;
+    if (op === K.QuestionQuestionToken) {
+      const a = this.asOption(e.left, c);
+      if (this.isOptional(this.typeOf(e))) return `(if (${a}).TSV_Some? then ${a} else ${this.asOption(e.right, c)})`;
+      return `(if (${a}).TSV_Some? then (${a}).TSV_value else ${this.expr(e.right, c)})`;
+    }
     if (op === K.EqualsEqualsEqualsToken || op === K.ExclamationEqualsEqualsToken) {
       const lt = this.typeOf(e.left);
       const rt = this.typeOf(e.right);
+      const opt = (x: ts.Expression, t: ts.Type) =>
+        this.isUndefinedLiteral(x) || this.isOptional(t) || (t.flags & ts.TypeFlags.Undefined) !== 0 ||
+        this.isOptional(this.declaredTypeOfName(x));
+      if (opt(e.left, lt) || opt(e.right, rt)) {
+        const neg = op === K.ExclamationEqualsEqualsToken;
+        const undef = this.isUndefinedLiteral(e.right) ? e.left : this.isUndefinedLiteral(e.left) ? e.right : undefined;
+        if (undef) return `(${this.asOption(undef, c)}).${neg ? "TSV_Some?" : "TSV_None?"}`;
+        return `(${this.asOption(e.left, c)} ${neg ? "!=" : "=="} ${this.asOption(e.right, c)})`;
+      }
       const prim = (t: ts.Type) => this.isNumberish(t) || this.isBoolish(t);
       // Dafny compares sequences by value, JS compares arrays by reference.
       if (!prim(lt) || !prim(rt)) throw new Unsupported(e, "`===` is only supported on integers and booleans");
@@ -912,7 +1059,8 @@ export class Translator {
           throw new Unsupported(e, `call ${fi.decl.name!.text}(...) as its own statement: \`const x = ${fi.decl.name!.text}(...)\``);
         }
       }
-      return `${fi.name}(${e.arguments.map((a) => this.expr(a, inner)).join(", ")})`;
+      const params = fi.decl.parameters.map((p) => (p.type ? this.checker.getTypeFromTypeNode(p.type) : undefined));
+      return `${fi.name}(${e.arguments.map((a, i) => this.coerce(this.expr(a, inner), a, params[i])).join(", ")})`;
     }
 
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Math") {

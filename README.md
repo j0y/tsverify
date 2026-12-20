@@ -8,8 +8,7 @@ as written.
 ## The guarantee
 
 > **Code in a `*.verified.ts` file cannot fail at runtime, as long as every
-> call into it passes values that match the parameter types and satisfy the
-> function's `requires`.**
+> call into it passes values that match the parameter types.**
 
 "Cannot fail" means: no out-of-range index, no integer outside its declared
 `Int<Lo, Hi>` range, no arithmetic leaving ±(2^53 − 1), no fractional or
@@ -29,12 +28,11 @@ What tsverify does is keep that boundary small and explicit:
   (it never throws), and `tsc` makes the caller handle `undefined`.
 - **Constants in verified files.** `export const PASSING = 60 as Percent` is
   proved, so other files never need to write a cast.
-- **Preconditions you can see.** Prefer exported functions without
-  `requires`: functions that accept every value their types allow. A
-  `requires` on an exported function is a promise unverified callers must
-  keep by hand. (Planned: `T | undefined` results in the subset, so exported
-  functions can say "no answer" instead of requiring, and tsverify can then
-  reject `requires` on them.)
+- **No hidden preconditions.** Exported functions may not use `requires`:
+  unverified callers can't be held to one. They accept every value their
+  types allow and return `T | undefined` when there is no answer, which `tsc`
+  makes the caller handle. Functions that aren't exported keep `requires`,
+  proved at every call in the file.
 - **Optional lint rules** for unverified code, which catch the common ways to
   break the contract by accident: [below](#optional-lint-rules).
 
@@ -65,13 +63,26 @@ Dafny is found in this order:
 
 ```ts
 // grades.verified.ts: proved
-import { type Int, intRange } from "tsverify";
+import { type Int, intRange, requires } from "tsverify";
 export type Percent = Int<0, 100>;
 export const Percent = intRange(0, 100);   // Percent.from / Percent.is
 export const PASSING = 60 as Percent;      // proved
 
 export function avg(a: Percent, b: Percent): Percent {
   return Math.floor((a + b) / 2) as Percent;   // the cast is proved, not trusted
+}
+
+function bestOf(xs: readonly Percent[]): Percent {     // not exported: may require
+  requires(xs.length > 0);                             // proved at every call below
+  let best: Percent = xs[0];
+  for (let i = 1; i < xs.length; i++) if (xs[i] > best) best = xs[i];
+  return best;
+}
+
+export function best(xs: readonly Percent[]): Percent | undefined {   // exported: total
+  if (xs.length === 0) return undefined;
+  const b = bestOf(xs);
+  return b;
 }
 ```
 
@@ -94,8 +105,10 @@ contract, which the optional lint rules catch.
 - array indexes are in range
 - every value stored in an `Int<Lo, Hi>` (variable, parameter, return, constant) is in range
 - `+ - *` never leave ±(2^53 − 1); `/` is exact and never divides by zero
-- `requires` holds at every call inside verified code; `ensures` and loop
+- `requires` holds at every call (only functions that aren't exported may
+  have one, so every call is in verified code); `ensures` and loop
   `invariant`s hold; loops terminate
+- a `T | undefined` value is only read after it is known not to be `undefined`
 - every `throw` is unreachable
 
 Contracts are exact math (no overflow inside them), like SPARK's
@@ -103,14 +116,22 @@ overflow-eliminated mode.
 
 ## The subset
 Types: `Int<Lo, Hi>` with any safe-integer bounds (plus `SafeInt` and
-`Nat`), `boolean`, `readonly T[]`. Statements: `const`/`let`, assignment,
-`+=` etc., `++`, `if`, `while`, `for`, `break`, `return`, `throw`.
-Expressions: integer and array literals (no spreads or holes), arithmetic,
-comparisons, `as Int<…>`. Calls: functions in the same file,
-`Math.floor/abs/min/max`. Anything else is reported as outside the subset.
+`Nat`), `boolean`, `readonly T[]`, and `T | undefined` of those (no other
+unions, no `null`). Statements: `const`/`let`, assignment, `+=` etc., `++`,
+`if`, `while`, `for`, `break`, `return` (also bare `return;` and falling off
+the end in a `T | undefined` function, as in JS), `throw`. Expressions:
+integer and array literals (no spreads or holes), `undefined`, arithmetic,
+comparisons, `=== undefined`, `??`, `as Int<…>`. Calls: functions in the same
+file, `Math.floor/abs/min/max`. Anything else is reported as outside the
+subset.
 
-Planned, in order: `T | undefined` results, readonly records of `Int` and
-`boolean` fields, calls between verified files, strings.
+`T | undefined` follows TypeScript's narrowing: after
+`if (x === undefined) return …;`, `x` is a `T`. TypeScript doesn't keep that
+narrowing inside a `forall` arrow for a `let` variable that the loop
+reassigns; write `x ?? 0` there instead.
+
+Planned, in order: readonly records of `Int` and `boolean` fields, calls
+between verified files, strings.
 
 ## Optional lint rules
 
@@ -130,8 +151,7 @@ not part of the guarantee.
 
 Not caught: user type guards (`x is Percent`), overload and `declare`
 signatures claiming Ints, mutable `Percent[]` aliased as `number[]`, `.d.ts`
-files of other packages claiming Ints, holes made by setting `length`, and
-`requires` of the functions called.
+files of other packages claiming Ints, and holes made by setting `length`.
 
 Verified files use casts and indexing (both proved), so
 `no-unsafe-type-assertion` and `no-restricted-syntax` must skip
