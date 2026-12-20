@@ -11,13 +11,13 @@ declare const IntBrand: unique symbol;
  *
  * The brand is required, so `tsc` rejects a plain `number`, a float, a bare
  * literal or an `Int` of another range where an `Int<Lo, Hi>` is expected.
- * Every way in is checked before the program runs, or forced into a branch:
+ * The intended ways to get one:
  * - in `*.verified.ts` files, `expr as Percent` is a proof obligation, so
  *   constants live there too: `export const PASS = 60 as Percent`;
- * - in other files, the `tsverify/eslint` rules forbid casts, `any`, `!` and
- *   unchecked indexing, so the only way in is
- * - `Percent.from(x)`, which gives `Percent | undefined`, and `tsc` makes the
- *   caller handle `undefined`.
+ * - from outside, `Percent.from(x)`, which gives `Percent | undefined`; `tsc`
+ *   makes the caller handle `undefined`.
+ * Unverified code can still forge one (a cast, `any`); the optional
+ * `tsverify/eslint` rules catch the common ways.
  *
  * The `"Int"` member keeps casts between ranges legal for `tsc` (verified code
  * proves them); `Lo | Hi` keeps assignment between ranges illegal.

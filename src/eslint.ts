@@ -1,10 +1,10 @@
-// Recommended lint rules for code that is not proved (every file except
-// `*.verified.ts`). All of them are standard ESLint / typescript-eslint rules;
-// together with `tsc` they make sure no value gets into an `Int<Lo, Hi>`
-// unchecked. In unverified code an Int comes only from:
-// - a verified function or constant (`export const PASS = 60 as Percent` in a
-//   `.verified.ts` file is proved);
-// - `Percent.from(x)`, whose `undefined` case `tsc` makes the caller handle.
+// Optional lint rules for code that is not proved (every file except
+// `*.verified.ts`). All are standard ESLint / typescript-eslint rules. They
+// close the most common ways unverified code could break a verified file's
+// contract (casts to Int types, `any`, `!`, unchecked indexing), but they are
+// best-effort hygiene: TypeScript is unsound, and tsverify makes no claim about
+// unverified code. The guarantee is only for `*.verified.ts` files, given
+// inputs that match their parameter types and `requires`.
 //
 // Needs typescript-eslint with type information, e.g.
 // `tseslint.configs.recommendedTypeChecked` plus `parserOptions.projectService`.
