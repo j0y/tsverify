@@ -25,7 +25,8 @@ What tsverify does is keep that boundary small and explicit:
 - **Typed inputs.** `Int<Lo, Hi>` is a strict brand: `tsc` rejects a plain
   `number`, a float, a bare literal or an `Int` of another range. Values from
   outside go through `Percent.from(x)`, which returns `Percent | undefined`
-  (it never throws), and `tsc` makes the caller handle `undefined`.
+  (it never throws), and `tsc` makes the caller handle `undefined`. Whole
+  records and unions have checkers too: `Item.from(data)`, below.
 - **Constants in verified files.** `export const PASSING = 60 as Percent` is
   proved, so other files never need to write a cast.
 - **No hidden preconditions.** Exported functions may not use `requires`:
@@ -100,6 +101,43 @@ export function averageWith(input: string): Percent | "invalid" {
 `avg(1.5, 50)` or `avg(n, 50)` with a plain `number` fails `tsc`.
 `avg(150 as Percent, …)` compiles: that is unverified code breaking the
 contract, which the optional lint rules catch.
+
+## Runtime checkers
+
+Data from outside (an API response, `JSON.parse` output, storage) enters
+verified types through checkers, declared next to the types:
+
+```ts
+import { arrayOf, Bool, literal, Nat, optional, record, Str, union } from "tsverify";
+
+export type Item = { readonly id: Nat; readonly qty: Qty; readonly price: Cents };
+export const Item = record({ id: Nat, qty: Qty, price: Cents });
+export const Cart = record({ items: arrayOf(Item), coupon: optional(intRange(0, 100)), locked: Bool });
+export const Event = union(Move, Resize, Reset);   // each a record with a literal("...") tag
+```
+
+```ts
+// app.ts: unverified
+const cart = Cart.from(await response.json());   // Cart | undefined
+if (cart === undefined) return showError();
+cartTotal(cart);                                 // a verified function
+```
+
+`from(x)` never throws, and returns `undefined` for anything that isn't
+exactly the type: a missing or wrongly typed field, a float or out-of-range
+Int, an array with holes, an array-like that isn't an array. It reads only
+own data properties, so it never runs a getter and ignores fields inherited
+from a (possibly polluted) prototype; a Proxy trap that throws gives
+`undefined`. What it returns is a fresh copy of plain objects and arrays
+(extra fields dropped), so data that came through a checker is plain data,
+which is what verified code assumes.
+
+A checker's type is inferred from it, and `tsc` checks that against the type
+it is used as: a checker that misses a field, or has a field of the wrong
+range, doesn't compile where an `Item` is expected. Checkers don't parse
+strings: `JSON.parse` (which throws on bad input) stays in unverified code.
+`optional(c).from(x)` can't tell a valid `undefined` from a failure; use it
+for fields.
 
 ## What is proved
 - array and string indexes are in range
@@ -300,7 +338,11 @@ unchecked indexing isn't caught.
 - Arguments are plain data. TypeScript accepts a class instance with getters,
   or a Proxy, wherever a record or array is expected; a getter can throw or
   change its answer, and `{ ...r }` doesn't copy getters. Passing one is the
-  caller breaking the contract, like `150 as Percent`.
+  caller breaking the contract, like `150 as Percent`. Values from a checker's
+  `from` are always plain data.
+- `src/lib.ts`: the checkers. They are plain TypeScript, tested against
+  hostile input (getters, throwing Proxies, polluted prototypes, holes,
+  cycles, random values).
 - The standard globals (`Math`, `Array.prototype`, …) aren't monkey-patched.
 
 ## Develop
@@ -316,7 +358,7 @@ node src/cli.ts --emit file.verified.ts     # also print the path of the generat
 ```
 
 ## Layout
-- `src/lib.ts`: runtime library (no-op contracts, `Int` types, `intRange`)
+- `src/lib.ts`: runtime library (no-op contracts, `Int` types, checkers)
 - `src/translate.ts`: subset checker + TS → Dafny translation, with span map
 - `src/verify.ts`: type-check, translate, run Dafny, map errors back to TS
 - `src/check.ts`: find and prove the project's `*.verified.ts` files, and the verified files they import

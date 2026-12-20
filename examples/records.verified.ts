@@ -1,10 +1,11 @@
 // Readonly records: named `type R = { readonly ... }` (or an interface), built
 // with literals, copied with `{ ...r, field: value }`, read with `r.field`.
-import { type Int, type Nat, ensures, intRange, invariant } from "tsverify";
+import { arrayOf, Bool, type Int, intRange, invariant, Nat, ensures, optional, record } from "tsverify";
 
 export type Qty = Int<0, 1000>;
 export const Qty = intRange(0, 1000);
 export type Cents = Int<0, 100_000_000>;
+export const Cents = intRange(0, 100_000_000);
 
 export type Item = {
   readonly id: Nat;
@@ -12,11 +13,16 @@ export type Item = {
   readonly price: Cents; // for the whole line
 };
 
+/** Runtime checker for unverified callers: `Item.from(data)` is `Item | undefined`. */
+export const Item = record({ id: Nat, qty: Qty, price: Cents });
+
 export interface Cart {
   readonly items: readonly Item[];
   readonly coupon: Int<0, 100> | undefined; // percent off
   readonly locked: boolean;
 }
+
+export const Cart = record({ items: arrayOf(Item), coupon: optional(intRange(0, 100)), locked: Bool });
 
 export const EMPTY_CART: Cart = { items: [], coupon: undefined, locked: false };
 

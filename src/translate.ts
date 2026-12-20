@@ -39,6 +39,8 @@ export interface Translation {
 }
 
 const LIB_MODULE = "tsverify";
+/** tsverify functions that build runtime checkers (`Checker<T>`). */
+const CHECKER_BUILDERS = new Set(["intRange", "record", "union", "arrayOf", "optional", "literal"]);
 const MAX_SAFE = 9007199254740991;
 /**
  * The longest string every engine can make, in UTF-16 code units: V8 on
@@ -966,10 +968,11 @@ export class Translator {
     if (!(st.declarationList.flags & ts.NodeFlags.Const)) {
       throw new Unsupported(st, "only top-level `const` is supported");
     }
-    // `const Percent = intRange(0, 100)` is the runtime door for unverified
-    // callers; verified code never calls it, so it has no Dafny counterpart.
+    // `const Percent = intRange(0, 100)` and `const Item = record({ ... })`
+    // are runtime doors for unverified callers; verified code never calls
+    // them, so they have no Dafny counterpart.
     const decls = st.declarationList.declarations;
-    if (decls.every((d) => d.initializer && this.libCall(d.initializer) === "intRange")) return "";
+    if (decls.every((d) => d.initializer && CHECKER_BUILDERS.has(this.libCall(d.initializer) ?? ""))) return "";
     const dummy: FnInfo = { decl: undefined!, name: "", module: this.module, mode: "function", isVoid: false, returnType: undefined, exported: false };
     const c: Ctx = { spec: false, rename: new Map(), allowMethodCall: false, fn: dummy };
     return st.declarationList.declarations

@@ -1,7 +1,9 @@
 // Unverified code calling verified code (examples/ok.verified.ts). It passes the
 // tsverify/eslint rules: no casts, no `any`, no `!`, no unchecked indexing.
 // Every Int comes from a proved constant, a verified function, or `from`.
-import { Nat } from "tsverify";
+import { type Int, Nat } from "tsverify";
+import { Cart, cartTotal } from "./records.verified.ts";
+import { Action, Counter, reduce } from "./unions.verified.ts";
 import {
   avg,
   Celsius,
@@ -39,3 +41,18 @@ export function scoreAt(i: number): Percent | undefined {
 }
 
 export const first = SAMPLE_SCORES.at(0); // Percent | undefined
+
+// Whole records and unions come in through their checkers: `from` gives a
+// fresh plain copy or `undefined`, and never throws.
+export function totalOf(data: unknown): Int<0, 1_000_000_000> | "invalid" | "too big" {
+  const cart = Cart.from(data);
+  if (cart === undefined) return "invalid";
+  return cartTotal(cart) ?? "too big";
+}
+
+export function step(state: unknown, action: unknown): Counter | undefined {
+  const s = Counter.from(state);
+  const a = Action.from(action);
+  if (s === undefined || a === undefined) return undefined;
+  return reduce(s, a);
+}

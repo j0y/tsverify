@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { ESLint } from "eslint";
-import { type Int, type Nat, type SafeInt } from "tsverify";
+import { arrayOf, Bool, type Int, literal, type Nat, Nat as NatRange, optional, record, type SafeInt, Str, union } from "tsverify";
 import tsverifyEslint from "tsverify/eslint";
 import { isVerifiedPath, proveFiles } from "../src/check.ts";
 import { runPrelude, verifyFile, verifyPrelude } from "../src/verify.ts";
@@ -27,8 +27,9 @@ import {
   withTax,
 } from "../examples/ok.verified.ts";
 import { command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, spaces } from "../examples/strings.verified.ts";
-import { type Action, apply, biggerStep, type Box, faster, isEdit, type Move, nudge, reduce, replayRight, setTo, START, stepRight, weight } from "../examples/unions.verified.ts";
-import { addOne, type Cart, cartTotal, discount, EMPTY_CART, type Item, makeItem, type Qty, withCoupon } from "../examples/records.verified.ts";
+import { totalOf } from "../examples/caller.ts";
+import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, type Move, nudge, reduce, replayRight, setTo, START, stepRight, weight } from "../examples/unions.verified.ts";
+import { addOne, type Cart, Cart as CartChecker, cartTotal, discount, EMPTY_CART, type Item, makeItem, type Qty, withCoupon } from "../examples/records.verified.ts";
 
 interface Found {
   line: number;
@@ -271,6 +272,96 @@ test("verified string code runs as plain TypeScript", () => {
   assert.equal(repeat("ab", 3 as Int<0, 100>), "ababab");
   assert.equal(spaces("a b  c"), 3);
   assert.deepEqual([noSpaces("abc"), noSpaces("a c")], [true, false]);
+});
+
+// ---- runtime checkers --------------------------------------------------------
+
+test("checkers return fresh plain copies of valid data", () => {
+  const data = { items: [{ id: 1, qty: 2, price: 300, extra: "dropped" }], coupon: 10, locked: false, more: 1 };
+  const cart = CartChecker.from(data);
+  assert.deepEqual(cart, { items: [{ id: 1, qty: 2, price: 300 }], coupon: 10, locked: false });
+  assert.notEqual(cart, data);
+  assert.notEqual(cart!.items, data.items);
+  assert.notEqual(cart!.items[0], data.items[0]);
+  assert.equal(Object.getPrototypeOf(cart), Object.prototype);
+  assert.deepEqual(CartChecker.from(JSON.parse('{"items":[],"locked":true}')), { items: [], coupon: undefined, locked: true });
+  assert.equal(totalOf(JSON.parse('{"items":[{"id":1,"qty":1,"price":5}],"coupon":null,"locked":false}')), "invalid");
+  assert.equal(totalOf({ items: [{ id: 1, qty: 1, price: 5 }], locked: false }), 5);
+
+  class Point {
+    x: number;
+    y: number;
+    constructor(x: number, y: number) {
+      this.x = x;
+      this.y = y;
+    }
+  }
+  const P = record({ x: NatRange, y: NatRange });
+  assert.equal(Object.getPrototypeOf(P.from(new Point(1, 2))), Object.prototype); // own fields: copied as plain data
+  assert.deepEqual(P.from(Object.assign(Object.create(null), { x: 1, y: 2 })), { x: 1, y: 2 });
+  const Weird = record({ ["__proto__"]: NatRange }); // a computed key makes a real field
+  const w = Weird.from(JSON.parse('{"__proto__": 7}'));
+  assert.equal(Object.getOwnPropertyDescriptor(w, "__proto__")?.value, 7); // a field, not the prototype
+  assert.equal(Object.getPrototypeOf(w), Object.prototype);
+
+  assert.deepEqual(Event.from({ kind: "resize", by: 4, junk: [] }), { kind: "resize", by: 4 });
+  assert.deepEqual([Str.from("a"), Bool.from(false), literal("x").from("x")], ["a", false, "x"]);
+});
+
+test("checkers reject everything else without throwing or running code", () => {
+  const P = record({ x: NatRange, y: optional(NatRange) });
+  let ran = 0;
+  const getter = { get x() { ran++; throw new Error("getter ran"); }, y: 1 };
+  const throwing = new Proxy({}, { getOwnPropertyDescriptor() { throw new Error("trap"); } });
+  const throwingArray = new Proxy([1], { getOwnPropertyDescriptor() { throw new Error("trap"); } });
+  const bad: unknown[] = [
+    undefined, null, 0, "x", true, [], [1, 2], () => 1, Symbol("s"), 10n,
+    {}, { x: -1 }, { x: 1.5 }, { x: NaN }, { x: Infinity }, { x: "1" }, { x: 1, y: null }, { x: 2 ** 53 },
+    getter, throwing, Object.create({ x: 1 }),
+  ];
+  for (const b of bad) assert.equal(P.from(b), undefined, `accepted ${String(b)}`);
+  assert.equal(ran, 0, "a getter ran");
+
+  const proto = Object.prototype as Record<string, unknown>;
+  proto["x"] = 5; // a polluted prototype must not fill in a missing field
+  try {
+    assert.equal(P.from({ y: 1 }), undefined);
+  } finally {
+    delete proto["x"];
+  }
+
+  const Ns = arrayOf(optional(NatRange));
+  assert.deepEqual(Ns.from([1, undefined]), [1, undefined]);
+  assert.equal(Ns.from([1, , 2]), undefined); // a hole
+  assert.equal(Ns.from(new Array(2 ** 32 - 1)), undefined); // rejected at the first hole, not after 4 billion
+  assert.equal(Ns.from(throwingArray), undefined);
+  assert.equal(Ns.from({ length: 1, 0: 1 }), undefined); // array-like, not an array
+
+  const E = union(record({ kind: literal("a"), n: NatRange }), record({ kind: literal("b") }));
+  for (const b of [{ kind: "c" }, { kind: "a" }, { kind: "a", n: -1 }, { n: 1 }]) assert.equal(E.from(b), undefined);
+
+  // Random values, including cycles and odd objects: never a throw.
+  let seed = 7;
+  const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
+  const value = (d: number): unknown => {
+    const k = rand(d > 3 ? 6 : 9);
+    if (k === 0) return rand(2) ? rand(1000) : -rand(1000) / 7;
+    if (k === 1) return ["", "a", "move"][rand(3)];
+    if (k === 2) return [true, false, null, undefined][rand(4)];
+    if (k === 3) return { kind: ["a", "b", "move"][rand(3)], n: rand(5), x: rand(3), items: [] };
+    if (k === 4) return rand(2) ? throwing : getter;
+    if (k === 5) return new Date(0);
+    if (k === 6) return Array.from({ length: rand(4) }, () => value(d + 1));
+    const o: Record<string, unknown> = { x: value(d + 1), y: value(d + 1), kind: value(d + 1), items: value(d + 1) };
+    if (rand(4) === 0) o["self"] = o;
+    return o;
+  };
+  const all = [P, Ns, E, CartChecker, Event, arrayOf(E)];
+  for (let i = 0; i < 2000; i++) {
+    const v = value(0);
+    for (const c of all) c.from(v); // a throw fails the test
+  }
+  assert.equal(ran, 0, "a getter ran");
 });
 
 test("from and is never throw", () => {

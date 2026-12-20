@@ -26,8 +26,126 @@ export type Int<Lo extends number, Hi extends number> = number & {
   readonly [IntBrand]: Lo | Hi | "Int";
 };
 
+// ---- runtime checkers -------------------------------------------------------
+//
+// Doors into verified types for values only known at runtime (an API
+// response, `JSON.parse` output, storage). `from` never throws: anything
+// unexpected, including a getter, a Proxy trap that throws or an inherited
+// field, gives `undefined`. What it returns is a fresh copy made of plain
+// objects and arrays, so verified code only ever sees plain data.
+
+const FAIL: unique symbol = Symbol("tsverify.fail");
+type Fail = typeof FAIL;
+const PARSE: unique symbol = Symbol("tsverify.parse");
+
+/** Checks an unknown value against a type `T`. */
+export interface Checker<T> {
+  /**
+   * `x` as a `T` (a fresh plain copy for records and arrays), or `undefined`
+   * if it is not one. Never throws. (For `optional(c)`, a valid `undefined`
+   * and a failure look the same: check fields of records instead.)
+   */
+  from(x: unknown): T | undefined;
+  /** @internal */
+  readonly [PARSE]: (x: unknown) => T | Fail;
+}
+
+/** The type a checker checks: `CheckedType<typeof Item>`. */
+export type CheckedType<C> = C extends Checker<infer T> ? T : never;
+
+function checker<T>(parse: (x: unknown) => T | Fail): Checker<T> {
+  return {
+    [PARSE]: parse,
+    from(x: unknown): T | undefined {
+      try {
+        const v = parse(x);
+        return v === FAIL ? undefined : v;
+      } catch {
+        return undefined; // a Proxy trap or similar threw
+      }
+    },
+  };
+}
+
+/** An own data property of `x`: never runs a getter, never reads the prototype chain. */
+function own(x: object, key: string | number): unknown | Fail {
+  const d = Object.getOwnPropertyDescriptor(x, key);
+  if (d === undefined) return undefined;
+  return "value" in d ? (d.value as unknown) : FAIL;
+}
+
+/** A `string`. */
+export const Str: Checker<string> = checker((x) => (typeof x === "string" ? x : FAIL));
+/** A `boolean`. */
+export const Bool: Checker<boolean> = checker((x) => (typeof x === "boolean" ? x : FAIL));
+
+/** Exactly the string `value`: a tagged union's tag, `literal("add")`. */
+export function literal<const V extends string>(value: V): Checker<V> {
+  return checker((x) => (x === value ? value : FAIL));
+}
+
+/** `T | undefined`. */
+export function optional<T>(c: Checker<T>): Checker<T | undefined> {
+  return checker((x) => (x === undefined ? undefined : c[PARSE](x)));
+}
+
+/** A real array of `T` without holes, copied: `readonly T[]`. */
+export function arrayOf<T>(c: Checker<T>): Checker<readonly T[]> {
+  return checker((x) => {
+    if (!Array.isArray(x)) return FAIL;
+    const n = own(x, "length");
+    if (typeof n !== "number") return FAIL;
+    const out: T[] = [];
+    for (let i = 0; i < n; i++) {
+      // A hole fails, so even `new Array(2 ** 32 - 1)` is rejected at once.
+      if (!Object.prototype.hasOwnProperty.call(x, i)) return FAIL;
+      const raw = own(x, i);
+      if (raw === FAIL) return FAIL;
+      const v = c[PARSE](raw);
+      if (v === FAIL) return FAIL;
+      out.push(v);
+    }
+    return out;
+  });
+}
+
+/**
+ * A record with these fields, copied: extra fields are dropped. Next to its
+ * type, `export const Item = record({ id: Nat, qty: Qty })`; `tsc` then
+ * rejects a checker whose result doesn't fit `Item` where one is expected.
+ */
+export function record<F extends Record<string, Checker<unknown>>>(
+  fields: F,
+): Checker<{ readonly [K in keyof F]: CheckedType<F[K]> }> {
+  const keys = Object.keys(fields);
+  return checker((x) => {
+    if (typeof x !== "object" || x === null || Array.isArray(x)) return FAIL;
+    const entries: [string, unknown][] = [];
+    for (const k of keys) {
+      const raw = own(x, k);
+      if (raw === FAIL) return FAIL;
+      const v = fields[k]![PARSE](raw);
+      if (v === FAIL) return FAIL;
+      entries.push([k, v]);
+    }
+    // fromEntries defines own properties, so even a field named `__proto__` stays a field.
+    return Object.fromEntries(entries) as { readonly [K in keyof F]: CheckedType<F[K]> };
+  });
+}
+
+/** One of these: `union(Move, Resize, Reset)` for `type Event = Move | Resize | Reset`. */
+export function union<C extends Checker<unknown>[]>(...variants: C): Checker<CheckedType<C[number]>> {
+  return checker((x) => {
+    for (const v of variants) {
+      const r = v[PARSE](x);
+      if (r !== FAIL) return r as CheckedType<C[number]>;
+    }
+    return FAIL;
+  });
+}
+
 /** Runtime door into an `Int` type, for values only known at runtime. */
-export interface IntRange<Lo extends number, Hi extends number> {
+export interface IntRange<Lo extends number, Hi extends number> extends Checker<Int<Lo, Hi>> {
   readonly lo: Lo;
   readonly hi: Hi;
   /** The value as an `Int<Lo, Hi>`, or `undefined` if it is not an integer in range. */
@@ -42,7 +160,7 @@ export interface IntRange<Lo extends number, Hi extends number> {
  */
 export function intRange<Lo extends number, Hi extends number>(lo: Lo, hi: Hi): IntRange<Lo, Hi> {
   const is = (x: unknown): x is Int<Lo, Hi> => typeof x === "number" && Number.isInteger(x) && lo <= x && x <= hi;
-  return { lo, hi, is, from: (x) => (is(x) ? x : undefined) };
+  return { lo, hi, is, ...checker((x) => (is(x) ? x : FAIL)) };
 }
 
 /** Any integer JS `number` represents exactly: ±(2^53 − 1). */
@@ -61,7 +179,7 @@ export function requires(_condition: boolean): void {}
  */
 export function ensures<R>(_condition: (result: R) => boolean): void {}
 
-/** Termination measure, for a recursive function or a loop. */
+/** Termination measure for a loop. Must be at the start of the loop body. */
 export function decreases(..._measure: number[]): void {}
 
 /** Loop invariant. Must be at the start of a loop body. */

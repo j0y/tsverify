@@ -1,7 +1,7 @@
 // Tagged unions: inline variants told apart by a string tag. A `switch` on
 // the tag, or `a.kind === "..."`, narrows to one variant; its fields can only
 // be read after that. This is the shape of a React `useReducer` reducer.
-import { type Int, type Nat, ensures } from "tsverify";
+import { Bool, type Int, intRange, literal, Nat, ensures, record, union } from "tsverify";
 
 export type Count = Int<0, 99>;
 
@@ -13,6 +13,15 @@ export type Action =
   | { readonly kind: "setStep"; readonly step: Int<1, 10> }
   | { readonly kind: "set"; readonly to: Nat }
   | { readonly kind: "freeze" };
+
+export const Action = union(
+  record({ kind: literal("inc") }),
+  record({ kind: literal("dec") }),
+  record({ kind: literal("setStep"), step: intRange(1, 10) }),
+  record({ kind: literal("set"), to: Nat }),
+  record({ kind: literal("freeze") }),
+);
+export const Counter = record({ count: intRange(0, 99), step: intRange(1, 10), frozen: Bool });
 
 export const START: Counter = { count: 0 as Count, step: 1 as Int<1, 10>, frozen: false };
 
@@ -76,6 +85,10 @@ export interface Resize {
 }
 export type Reset = { readonly kind: "reset" };
 export type Event = Move | Resize | Reset;
+export const Move = record({ kind: literal("move"), dx: intRange(-10, 10), dy: intRange(-10, 10) });
+export const Resize = record({ kind: literal("resize"), by: intRange(1, 4) });
+export const Reset = record({ kind: literal("reset") });
+export const Event = union(Move, Resize, Reset);
 
 export type Box = { readonly x: Int<-1000, 1000>; readonly y: Int<-1000, 1000>; readonly size: Int<1, 64> };
 
