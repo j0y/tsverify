@@ -1,3 +1,4 @@
+// @tsverify
 // Every function here is proved free of runtime errors: no out-of-range index,
 // no integer leaving its declared range, no reachable `throw`.
 import {
@@ -7,19 +8,23 @@ import {
   ensures,
   forall,
   implies,
+  intRange,
   invariant,
   requires,
 } from "tsverify";
 
 export type Percent = Int<0, 100>;
+/** For unverified callers: `Percent.from(x)` is `Percent | undefined`. */
+export const Percent = intRange(0, 100);
 /** Money, in cents: at most ±$100M. */
 export type Cents = Int<-10_000_000_000, 10_000_000_000>;
 /** A temperature anywhere on Earth, in °C. */
 export type Celsius = Int<-90, 60>;
+export const Celsius = intRange(-90, 60);
 
 /** Average of two percentages, rounded down. */
 export function avg(a: Percent, b: Percent): Percent {
-  return Math.floor((a + b) / 2);
+  return Math.floor((a + b) / 2) as Percent;
 }
 
 /** Safe indexing: the caller must prove `i` is in range. */
@@ -34,7 +39,7 @@ export function clamp(x: SafeInt, lo: Celsius, hi: Celsius): Celsius {
   ensures((r: Celsius) => lo <= r && r <= hi);
   if (x < lo) return lo;
   if (x > hi) return hi;
-  return x;
+  return x as Celsius; // a cast is a proof obligation: proved by the two ifs
 }
 
 /**
@@ -43,7 +48,7 @@ export function clamp(x: SafeInt, lo: Celsius, hi: Celsius): Celsius {
  */
 export function splitEvenly(total: Cents, people: Int<1, 1000>): Cents {
   if (people === 0) throw new RangeError("nobody to split between");
-  return Math.floor(total / people);
+  return Math.floor(total / people) as Cents;
 }
 
 export function hottest(readings: readonly Celsius[]): Celsius {
@@ -69,11 +74,11 @@ export function total(items: readonly Cents[]): Int<-10_000_000_000_000, 10_000_
     invariant(-10_000_000_000 * i <= sum && sum <= 10_000_000_000 * i);
     sum += items[i];
   }
-  return sum;
+  return sum as Int<-10_000_000_000_000, 10_000_000_000_000>;
 }
 
 /** Calls are checked against the callee's contract. */
 export function lastPercent(xs: readonly Percent[]): Percent {
   requires(xs.length > 0);
-  return get(xs, xs.length - 1);
+  return get(xs, (xs.length - 1) as Nat);
 }

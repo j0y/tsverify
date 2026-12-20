@@ -465,6 +465,10 @@ export class Translator {
     if (!(st.declarationList.flags & ts.NodeFlags.Const)) {
       throw new Unsupported(st, "only top-level `const` is supported");
     }
+    // `const Percent = intRange(0, 100)` is the runtime door for unverified
+    // callers; verified code never calls it, so it has no Dafny counterpart.
+    const decls = st.declarationList.declarations;
+    if (decls.every((d) => d.initializer && this.libCall(d.initializer) === "intRange")) return "";
     const dummy: FnInfo = { decl: undefined!, name: "", mode: "function", isVoid: false };
     const c: Ctx = { spec: false, rename: new Map(), allowMethodCall: false, fn: dummy };
     return st.declarationList.declarations

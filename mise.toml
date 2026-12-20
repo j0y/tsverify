@@ -7,7 +7,7 @@ description = "Install npm dependencies"
 run = "npm install"
 
 [tasks.verify]
-description = "Prove TS files free of runtime errors: mise run verify file.ts"
+description = "Prove // @tsverify files, lint the rest: mise run verify [file.ts...]"
 run = "node src/cli.ts"
 
 [tasks.build]

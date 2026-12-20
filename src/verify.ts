@@ -10,7 +10,7 @@ export interface Diagnostic {
   line: number; // 1-based
   col: number; // 1-based
   message: string;
-  source: "typescript" | "subset" | "proof";
+  source: "typescript" | "subset" | "proof" | "lint";
 }
 
 export interface Result {
@@ -19,7 +19,7 @@ export interface Result {
   dafnyFile?: string;
 }
 
-const COMPILER_OPTIONS: ts.CompilerOptions = {
+export const COMPILER_OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2023,
   module: ts.ModuleKind.NodeNext,
   moduleResolution: ts.ModuleResolutionKind.NodeNext,
@@ -29,6 +29,15 @@ const COMPILER_OPTIONS: ts.CompilerOptions = {
   exactOptionalPropertyTypes: true,
   types: [],
 };
+
+/** Does the file type-check and stay inside the verified subset? (No proof is run.) */
+export function inSubset(path: string): boolean {
+  const file = resolve(path);
+  const program = ts.createProgram([file], COMPILER_OPTIONS);
+  const sf = program.getSourceFile(file);
+  if (!sf || ts.getPreEmitDiagnostics(program, sf).length) return false;
+  return new Translator(sf, program.getTypeChecker()).run().problems.length === 0;
+}
 
 export function verifyFile(path: string, opts: { timeLimit?: number } = {}): Result {
   const file = resolve(path);
