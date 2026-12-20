@@ -140,3 +140,12 @@ export function doubled(xs: readonly Nat[]): readonly Nat[] {
 export function middle(xs: readonly Nat[]): readonly Nat[] {
   return xs.slice(1, 3); // expect: slice(start, end) needs 0 <= start <= end <= length
 }
+
+/** A sum of any number of elements can overflow: the callback is proved for every accumulator. */
+export function total(xs: readonly Nat[]): Nat {
+  return xs.reduce((sum: Nat, x) => (sum + x) as Nat, 0 as Nat); // expect: may leave the safe integer range
+}
+
+export function bumpAll(xs: readonly Int<0, 9>[]): readonly Int<0, 9>[] {
+  return xs.map((x) => (x + 1) as Int<0, 9>); // expect: may be outside
+}

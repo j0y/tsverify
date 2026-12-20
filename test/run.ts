@@ -26,6 +26,7 @@ import {
   triangle,
   withTax,
 } from "../examples/ok.verified.ts";
+import { allSmall, anyFree, bySku, cheapest, firstIfAllNatural, firstMissingOrBig, present, hasDuplicate, isReserved, itemCount, type Line, ordered, prices, shifted, skus, subtotals } from "../examples/callbacks.verified.ts";
 import { add as addTodo, completeAll, evens, histogram, open as openTodos, removeAt, type Todo } from "../examples/arrays.verified.ts";
 import { command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, spaces } from "../examples/strings.verified.ts";
 import { totalOf } from "../examples/caller.ts";
@@ -132,12 +133,28 @@ test("the prelude computes what JS computes", () => {
     }
   }
 
+  // Callbacks: the model's filter/find/some/every/reduce against JS's, with
+  // the callback `x > t` (and `acc * 3 + x` for reduce, small enough to stay exact).
+  for (let c = 0; c < 40; c++) {
+    const xs = Array.from({ length: rand(6) }, () => rand(20) - 10);
+    const t = rand(20) - 10;
+    const lit = `[${xs.join(", ")}]`;
+    const p = `(i: int) requires 0 <= i < ${xs.length} => ${lit}[i] > ${t}`;
+    add(`TSV_FilterIdx<int>(${lit}, ${p}, ${xs.length})`, `[${xs.flatMap((x, i) => (x > t ? [i] : [])).join(", ")}]`);
+    add(`TSV_AnyOf<int>(${lit}, ${p})`, xs.some((x) => x > t));
+    add(`TSV_AllOf<int>(${lit}, ${p})`, xs.every((x) => x > t));
+    const found = xs.find((x) => x > t);
+    add(`(var r := TSV_Find<int>(${lit}, ${p}); if r.TSV_Some? then r.TSV_value else 999)`, found ?? 999);
+    const f = `(acc: int, i: int) requires 0 <= i < ${xs.length} => acc * 3 + ${lit}[i]`;
+    add(`TSV_Reduce<int, int>(${lit}, ${f}, ${t})`, xs.reduce((acc, x) => acc * 3 + x, t));
+  }
+
   const out = runPrelude(cases.map((c) => `print ${c.dafny}, "\\n";`).join("\n")).trim().split("\n");
   assert.equal(out.length, cases.length);
   cases.forEach((c, i) => assert.equal(out[i], c.js, `${c.dafny}: the model gives ${out[i]}, JS gives ${c.js}`));
 });
 
-for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts", "examples/shop.verified.ts", "examples/strings.verified.ts", "examples/arrays.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
+for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts", "examples/shop.verified.ts", "examples/strings.verified.ts", "examples/arrays.verified.ts", "examples/callbacks.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
   test(`prove ${file}`, () => golden(file, verifyFile(file).diagnostics));
 }
 
@@ -289,6 +306,34 @@ test("verified array building runs as plain TypeScript", () => {
   assert.deepEqual(todos.map((x) => x.done), [false, true, false]);
   assert.deepEqual(histogram([1, 1, 9] as unknown as Int<0, 9>[]), [0, 2, 0, 0, 0, 0, 0, 0, 0, 1]);
   assert.equal(evens(10 as Int<0, 1000>), 5);
+});
+
+test("verified callbacks run as plain TypeScript", () => {
+  const l = (sku: string, qty: number, price: number) => ({ sku, qty, price }) as unknown as Line;
+  const lines = [l("a", 2, 300), l("b", 0, 0), l("c", 99, 50)];
+  assert.deepEqual(prices(lines), [300, 0, 50]);
+  assert.deepEqual(subtotals(lines), [600, 0, 4950]);
+  assert.deepEqual(ordered(lines).map((x) => x.sku), ["a", "c"]);
+  assert.equal(anyFree(lines), true);
+  assert.equal(allSmall(lines, 300 as never), true);
+  assert.equal(allSmall(lines, 299 as never), false);
+  assert.equal(bySku(lines, "c")?.qty, 99);
+  assert.equal(bySku(lines, "z"), undefined);
+  assert.equal(itemCount(lines), 101);
+  assert.equal(itemCount(Array.from({ length: 200 }, () => l("x", 100, 1))), 10_000); // capped
+  assert.deepEqual(shifted([1, 2, 3] as never, 5 as never), [6, 2, 8]);
+  assert.equal(isReserved("root"), true);
+  assert.equal(isReserved("bob"), false);
+  assert.equal(cheapest(lines), 0);
+  assert.equal(cheapest([]), undefined);
+  assert.deepEqual(skus([l("", 1, 1), l("q", 1, 1)]), ["q"]);
+  assert.equal(hasDuplicate([1, 2, 1] as never), true);
+  assert.equal(hasDuplicate([1, 2, 3] as never), false);
+  assert.equal(firstIfAllNatural([3, 4] as never), 3);
+  assert.equal(firstIfAllNatural([3, -4] as never), undefined);
+  assert.deepEqual(present([undefined, 5, undefined, 2] as never), [5, 2]);
+  assert.equal(firstMissingOrBig([undefined, 5] as never), undefined);
+  assert.equal(firstMissingOrBig([1, 5] as never), 5);
 });
 
 test("verified string code runs as plain TypeScript", () => {

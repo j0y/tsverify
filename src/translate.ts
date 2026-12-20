@@ -114,6 +114,52 @@ function TSV_Set<T>(a: JsArray<T>, i: int, v: T): JsArray<T>
 function TSV_ArrSlice<T>(a: JsArray<T>, i: int, j: int): JsArray<T>
   requires 0 <= i <= j <= |a| # slice(start, end) needs 0 <= start <= end <= length (JS clamps, and counts negative indexes from the end)
 { a[i..j] }
+// Callbacks. A callback written in verified code becomes a lambda over the
+// element's index, \`i requires 0 <= i < |a| => var x: T := a[i]; body\`, so
+// its body is proved for each element, knowing which element it is. JS calls
+// the callback once per element, in order; callbacks are pure expressions,
+// so order and short-circuiting don't change the result.
+// Quantifiers over elements trigger on \`a[i]\`, a term that code reading an
+// element mentions, rather than on the callback applied to \`i\`.
+// filter keeps the indices where p holds; the result is \`seq(|ix|, k => a[ix[k]])\`.
+function TSV_FilterIdx<T>(a: seq<T>, p: int --> bool, n: int): (ix: seq<int>)
+  requires 0 <= n <= |a|
+  requires forall i :: 0 <= i < n ==> p.requires(i)
+  ensures |ix| <= n
+  ensures forall k :: 0 <= k < |ix| ==> 0 <= ix[k] < n && p(ix[k])
+  decreases n
+{
+  if n == 0 then [] else
+    var ix := TSV_FilterIdx(a, p, n - 1);
+    if p(n - 1) then ix + [n - 1] else ix
+}
+predicate TSV_AllOf<T>(a: seq<T>, p: int --> bool)
+  requires forall i :: 0 <= i < |a| ==> p.requires(i)
+{ forall i {:trigger a[i]} {:trigger p(i)} :: 0 <= i < |a| ==> p(i) }
+predicate TSV_AnyOf<T>(a: seq<T>, p: int --> bool)
+  requires forall i :: 0 <= i < |a| ==> p.requires(i)
+{ exists i {:trigger a[i]} {:trigger p(i)} :: 0 <= i < |a| && p(i) }
+function TSV_FindFrom<T>(a: seq<T>, p: int --> bool, n: int): (r: TSV_Option<T>)
+  requires 0 <= n <= |a|
+  requires forall i :: 0 <= i < |a| ==> p.requires(i)
+  ensures r.TSV_Some? ==> exists i :: n <= i < |a| && p(i) && a[i] == r.TSV_value
+  ensures r.TSV_None? ==> forall i {:trigger a[i]} {:trigger p(i)} :: n <= i < |a| ==> !p(i)
+  decreases |a| - n
+{ if n == |a| then TSV_None else if p(n) then TSV_Some(a[n]) else TSV_FindFrom(a, p, n + 1) }
+function TSV_Find<T>(a: seq<T>, p: int --> bool): (r: TSV_Option<T>)
+  requires forall i :: 0 <= i < |a| ==> p.requires(i)
+  ensures r.TSV_Some? ==> exists i :: 0 <= i < |a| && p(i) && a[i] == r.TSV_value
+  ensures r.TSV_None? ==> forall i {:trigger a[i]} {:trigger p(i)} :: 0 <= i < |a| ==> !p(i)
+{ TSV_FindFrom(a, p, 0) }
+// reduce with a start value: the callback is proved for every accumulator of its type.
+function TSV_FoldUpTo<A(!new), T>(a: seq<T>, f: (A, int) --> A, init: A, n: int): A
+  requires 0 <= n <= |a|
+  requires forall acc: A, i :: 0 <= i < |a| ==> f.requires(acc, i)
+  decreases n
+{ if n == 0 then init else f(TSV_FoldUpTo(a, f, init, n - 1), n - 1) }
+function TSV_Reduce<A(!new), T>(a: seq<T>, f: (A, int) --> A, init: A): A
+  requires forall acc: A, i :: 0 <= i < |a| ==> f.requires(acc, i)
+{ TSV_FoldUpTo(a, f, init, |a|) }
 // Strings are sequences of UTF-16 code units, as JS \`length\` and indexes count them.
 const TSV_MAX_STRING: int := ${MAX_STRING}
 type TSV_Unit = x: int | 0 <= x <= 65535
@@ -330,7 +376,19 @@ interface Ctx {
   rename: Map<string, string>;
   allowMethodCall: boolean;
   fn: FnInfo;
+  /** Inside a callback (a Dafny lambda), where only functions can be called. */
+  inCallback?: boolean;
 }
+
+/** Array methods that take a callback, and the parameters it may have. */
+const CALLBACK_METHODS: Record<string, string[]> = {
+  map: ["element", "index"],
+  filter: ["element", "index"],
+  some: ["element", "index"],
+  every: ["element", "index"],
+  find: ["element", "index"],
+  reduce: ["accumulator", "element", "index"],
+};
 
 /**
  * Translates one verified file together with the verified files it imports.
@@ -824,6 +882,13 @@ export class Translator {
     }
     if (ts.isTypeLiteralNode(node)) {
       throw new Unsupported(node, "name the record type: `type R = { readonly ... }`");
+    }
+    if (ts.isFunctionTypeNode(node)) {
+      throw new Unsupported(
+        node,
+        "functions can't be passed around in verified code: unverified code could pass one that throws or never returns; " +
+          "write the callback where it is used, `xs.map((x) => ...)`",
+      );
     }
     if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
       const name = node.typeName.text;
@@ -1856,6 +1921,159 @@ export class Translator {
     return `(${this.expr(acc.expression, c)}).${v.ctor}?`;
   }
 
+  /** \`xs.map(...)\`, \`xs.includes(v)\` and the other array methods in the subset. */
+  private arrayMethod(e: ts.CallExpression, callee: ts.PropertyAccessExpression, xs: string, c: Ctx): string {
+    const name = callee.name.text;
+    const arrT = this.typeOf(callee.expression);
+    const elemT = this.elementType(arrT)!;
+    if (["findIndex", "findLastIndex", "indexOf", "lastIndexOf"].includes(name)) {
+      throw new Unsupported(
+        callee.name,
+        `\`${name}\` returns -1 when nothing matches, a number that is easy to misuse (\`xs.at(-1)\` and \`slice(-1)\` read from the end); ` +
+          "use `find` (which returns `undefined`) or `includes`, or a loop",
+      );
+    }
+    if (name === "includes") {
+      const v = e.arguments[0];
+      if (!v || e.arguments.length !== 1 || ts.isSpreadElement(v)) throw new Unsupported(e, "`includes` takes the value to look for");
+      const parts = elemT.isUnion() ? elemT.types.filter((t) => !(t.flags & ts.TypeFlags.Undefined)) : [elemT];
+      if (!parts.every((t) => this.isNumberish(t) || this.isBoolish(t) || this.isStringish(t))) {
+        throw new Unsupported(e, "`includes` compares records and arrays by reference; it only works on arrays of integers, strings or booleans");
+      }
+      return `(${this.coerce(this.expr(v, c), v, elemT)} in ${xs})`;
+    }
+    const roles = CALLBACK_METHODS[name];
+    if (!roles) throw new Unsupported(callee.name, `array method \`${name}\` is not in the verified subset`);
+
+    const fn = e.arguments[0];
+    if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
+      throw new Unsupported(e, `\`${name}\` takes a callback written right here: \`xs.${name}((x) => ...)\``);
+    }
+    if (!ts.isArrowFunction(fn) || fn.modifiers?.length) throw new Unsupported(fn, "callbacks are plain arrow functions: `(x) => ...`");
+    if (ts.isBlock(fn.body)) {
+      throw new Unsupported(fn.body, "a callback's body must be one expression, as in `(x) => x.price`; use a loop for more");
+    }
+    if (fn.parameters.length > roles.length) {
+      throw new Unsupported(fn.parameters[roles.length]!, `\`${name}\`'s callback takes at most: ${roles.join(", ")}`);
+    }
+    const params = fn.parameters.map((p) => {
+      if (!ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken) throw new Unsupported(p, "callback parameters are plain names");
+      return p;
+    });
+    const want = name === "reduce" ? 2 : 1;
+    if (e.arguments.length !== want) {
+      throw new Unsupported(
+        e,
+        name === "reduce"
+          ? "`reduce` needs a start value, `xs.reduce((acc, x) => ..., start)`: without one, an empty array throws"
+          : `\`${name}\` takes only the callback`,
+      );
+    }
+
+    const n = this.tempCounter++;
+    const a = `a'${n}`;
+    const i = `i'${n}`;
+    // Inside the callback its parameter names mean the callback's parameters.
+    const rename = new Map(c.rename);
+    for (const p of params) rename.delete((p.name as ts.Identifier).text);
+    const body: Ctx = { ...c, rename, allowMethodCall: false, inCallback: true };
+    const bind = (p: ts.ParameterDeclaration | undefined, value: string, t: ts.Type) =>
+      p ? `var ${dafnyName((p.name as ts.Identifier).text)}: ${this.dafnyTypeOf(t, p)} := ${value}; ` : "";
+    const arrayType = this.dafnyTypeOf(arrT, callee.expression);
+    const lambda = (value: string, extra: ts.ParameterDeclaration[], skip: number) => {
+      const [el, ix] = params.slice(skip);
+      const binds = bind(el, `${a}[${i}]`, elemT) + (ix ? `var ${dafnyName((ix.name as ts.Identifier).text)}: int := ${i}; ` : "");
+      const accs = extra.map((p) => `${dafnyName((p.name as ts.Identifier).text)}: ${this.dafnyTypeOf(this.checker.getTypeAtLocation(p.name), p)}`);
+      return `(${[...accs, `${i}: int`].join(", ")}) requires 0 <= ${i} < |${a}| => ${binds}${value}`;
+    };
+    const head = `var ${a}: ${arrayType} := ${xs}; `;
+
+    switch (name) {
+      case "map": {
+        const out = this.elementType(this.typeOf(e))!;
+        // Typed, so the result is a sequence of the element type, not of its base type.
+        const value = this.coerce(this.expr(fn.body, body), fn.body, out);
+        return `(${head}seq<${this.dafnyTypeOf(out, fn.body)}>(|${a}|, ${lambda(value, [], 0)}))`;
+      }
+      case "filter": {
+        const ix = `ix'${n}`;
+        const k = `k'${n}`;
+        // \`(x) => x !== undefined\` is a type guard: TS drops \`| undefined\` from
+        // the result, so the kept elements are unwrapped, proved not \`undefined\`.
+        const out = this.elementType(this.typeOf(e))!;
+        const unwrap = this.isOptional(elemT) && !this.isOptional(out) ? ".TSV_value" : "";
+        return (
+          `(${head}var ${ix} := TSV_FilterIdx(${a}, ${lambda(this.boolExpr(fn.body, body), [], 0)}, |${a}|); ` +
+          `seq(|${ix}|, (${k}: int) requires 0 <= ${k} < |${ix}| => ${a}[${ix}[${k}]]${unwrap}))`
+        );
+      }
+      case "some":
+      case "every":
+      case "find": {
+        const f = { some: "TSV_AnyOf", every: "TSV_AllOf", find: "TSV_Find" }[name];
+        const call = `${f}(${a}, ${lambda(this.boolExpr(fn.body, body), [], 0)})`;
+        // On \`(T | undefined)[]\`, JS's find gives \`undefined\` both when nothing
+        // matches and when the match is \`undefined\`: one level of TSV_Option.
+        if (name === "find" && this.isOptional(elemT)) {
+          const r = `r'${n}`;
+          return `(${head}var ${r} := ${call}; if ${r}.TSV_Some? then ${r}.TSV_value else TSV_None)`;
+        }
+        return `(${head}${call})`;
+      }
+      case "reduce": {
+        const acc = params[0];
+        const init = e.arguments[1]!;
+        const accT = acc ? this.checker.getTypeAtLocation(acc.name) : this.typeOf(init);
+        if (this.checker.isArrayType(accT) || (accT.isUnion() && accT.types.some((t) => this.checker.isArrayType(t)))) {
+          throw new Unsupported(init, "`reduce` can't build an array (its length can't be proved for every accumulator); use `map`, `filter` or a loop");
+        }
+        const accs = acc ? [acc] : [];
+        const value = this.coerce(this.expr(fn.body, body), fn.body, accT);
+        const f = acc
+          ? lambda(value, accs, 1)
+          : `(acc'${n}: ${this.dafnyTypeOf(accT, init)}, ${i}: int) requires 0 <= ${i} < |${a}| => ${value}`;
+        return `(${head}TSV_Reduce(${a}, ${f}, ${this.coerce(this.expr(init, c), init, accT)}))`;
+      }
+    }
+    throw new Unsupported(callee.name, `array method \`${name}\` is not in the verified subset`);
+  }
+
+  /** The Dafny type for a TS type, as \`type()\` gives it for the type as written. */
+  private dafnyTypeOf(t: ts.Type, at: ts.Node): string {
+    const opt = this.isOptional(t);
+    const parts = t.isUnion() ? t.types.filter((x) => !(x.flags & ts.TypeFlags.Undefined)) : [t];
+    let inner: string;
+    if (parts.every((x) => this.isBoolish(x))) inner = "bool";
+    else if (parts.every((x) => this.isStringish(x))) inner = "JsString";
+    else if (parts.every((x) => this.isNumberish(x))) {
+      const ranges = parts.map((x) => this.rangeOf(x));
+      inner = ranges.every((r) => r)
+        ? this.intType(at, Math.min(...ranges.map((r) => r![0])), Math.max(...ranges.map((r) => r![1])))
+        : "int";
+    } else if (parts.length === 1 && this.checker.isArrayType(parts[0]!)) {
+      inner = `JsArray<${this.dafnyTypeOf(this.elementType(parts[0]!)!, at)}>`;
+    } else {
+      const named = (opt ? undefined : t.aliasSymbol) ?? (parts.length === 1 ? (parts[0]!.aliasSymbol ?? parts[0]!.symbol) : undefined);
+      const alias = named && this.aliasFor(named);
+      if (alias) inner = alias;
+      else {
+        const info = this.shapes.get(this.recordShape(t, at));
+        if (!info) throw new Unsupported(at, `type \`${this.checker.typeToString(t)}\` is not in the verified subset`);
+        inner = this.q(info.module, info.local);
+      }
+    }
+    return opt && !inner.startsWith("TSV_Option<") ? `TSV_Option<${inner}>` : inner;
+  }
+
+  /** The Dafny type a named TS type (a record, union, variant or Int alias) stands for. */
+  private aliasFor(sym: ts.Symbol): string | undefined {
+    const decl = sym.declarations?.[0];
+    if (!decl || !(ts.isTypeAliasDeclaration(decl) || ts.isInterfaceDeclaration(decl))) return undefined;
+    const name = this.typeDecls.get(decl);
+    // Stored qualified; inside its own module the bare name is the one in scope.
+    return name?.startsWith(`${this.module}.`) ? name.slice(this.module.length + 1) : name;
+  }
+
   /** The element type of an array type. */
   private elementType(t: ts.Type): ts.Type | undefined {
     return this.checker.isArrayType(t) ? this.checker.getTypeArguments(t as ts.TypeReference)[0] : undefined;
@@ -2049,6 +2267,9 @@ export class Translator {
         if (c.spec) {
           throw new Unsupported(e, `${fi.decl.name!.text} has loops or mutation, so it can't be used in a contract`);
         }
+        if (c.inCallback) {
+          throw new Unsupported(e, `a callback can't call ${fi.decl.name!.text}, which has loops or mutation; use a loop instead`);
+        }
         if (!c.allowMethodCall) {
           throw new Unsupported(e, `call ${fi.decl.name!.text}(...) as its own statement: \`const x = ${fi.decl.name!.text}(...)\``);
         }
@@ -2068,7 +2289,7 @@ export class Translator {
         return `TSV_ArrSlice(${xs}, ${this.intExpr(e.arguments[0]!, inner)}, ${end})`;
       }
       if (callee.name.text === "push") throw new Unsupported(e, "`push` is only allowed as a statement");
-      throw new Unsupported(callee.name, `array method \`${callee.name.text}\` is not in the verified subset`);
+      return this.arrayMethod(e, callee, xs, inner);
     }
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Math") {
       const name = callee.name.text;

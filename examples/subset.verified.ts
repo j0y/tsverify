@@ -203,6 +203,56 @@ export function pushValue(): Nat {
   return n as Nat;
 }
 
-export function mapped(xs: readonly Nat[]): readonly Nat[] {
-  return xs.map((x) => x); // expect: array method `map` is not in the verified subset
+export function whereIs(xs: readonly Nat[]): SafeInt {
+  return xs.findIndex((x) => x > 3) as SafeInt; // expect: `findIndex` returns -1 when nothing matches
+}
+
+export function posOf(xs: readonly Nat[], v: Nat): SafeInt {
+  return xs.indexOf(v) as SafeInt; // expect: `indexOf` returns -1 when nothing matches
+}
+
+export function blockBody(xs: readonly Nat[]): readonly Nat[] {
+  return xs.filter((x) => { return x > 1; }); // expect: a callback's body must be one expression
+}
+
+function isBig(x: Nat): boolean {
+  return x > 10;
+}
+
+export function namedCallback(xs: readonly Nat[]): readonly Nat[] {
+  return xs.filter(isBig); // expect: `filter` takes a callback written right here
+}
+
+export function applyTwice(f: (x: Nat) => Nat, x: Nat): Nat { // expect: functions can't be passed around in verified code
+  return f(f(x));
+}
+
+export function noStart(xs: readonly Nat[]): Nat {
+  return xs.reduce((a, b) => Math.max(a, b) as Nat); // expect: `reduce` needs a start value
+}
+
+export function wholeArray(xs: readonly Nat[]): readonly boolean[] {
+  return xs.map((x, i, all) => all.length > i); // expect: callback takes at most: element, index
+}
+
+export function containsRecord(xs: readonly Point[], p: Point): boolean {
+  return xs.includes(p); // expect: `includes` compares records and arrays by reference
+}
+
+function loops(x: Nat): Nat {
+  let n = 0;
+  while (n < x) n++;
+  return n as Nat;
+}
+
+export function callsMethod(xs: readonly Nat[]): readonly Nat[] {
+  return xs.map((x) => loops(x)); // expect: a callback can't call loops, which has loops or mutation
+}
+
+export function sorted(xs: readonly Nat[]): readonly Nat[] {
+  return [...xs].sort(); // expect: array method `sort` is not in the verified subset
+}
+
+export function collect(xs: readonly Nat[]): readonly Nat[] {
+  return xs.reduce((acc: readonly Nat[], x) => [...acc, x], [] as readonly Nat[]); // expect: `reduce` can't build an array
 }

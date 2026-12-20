@@ -256,7 +256,15 @@ function explain(
   const see = userRefs.length ? ` (see ${[...new Set(userRefs)].join(", ")})` : "";
   const typeName = (m: string) => {
     const name = /'([^']+)'/.exec(m)?.[1] ?? "";
-    return tr.typeNames.get(name) ?? name;
+    // `JsArray<Int_0_9>` reads as `readonly Int<0, 9>[]`.
+    const ts = (n: string): string => {
+      const arr = /^JsArray<(.*)>$/.exec(n);
+      if (arr) return `readonly ${ts(arr[1]!)}[]`;
+      const opt = /^TSV_Option<(.*)>$/.exec(n);
+      if (opt) return `${ts(opt[1]!)} | undefined`;
+      return tr.typeNames.get(n) ?? n.replace(/^TSV_F\d+_\w+?\./, "");
+    };
+    return ts(name);
   };
   const m = e.message;
 

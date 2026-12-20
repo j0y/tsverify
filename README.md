@@ -173,7 +173,7 @@ Statements: `const`/`let`, assignment, `+=` etc., `++`, `if`, `switch` (on a
 string, an integer or a union's tag), `while`, `for`, `break`, `return` (also
 bare `return;` and falling off the end in a `T | undefined` function, as in
 JS), `throw`. Expressions: integer, string and array literals (spreads of
-arrays allowed, no holes), `xs.slice(i, j)`, template literals, `undefined`, arithmetic, comparisons,
+arrays allowed, no holes), `xs.slice(i, j)`, array callbacks (below), `xs.includes(v)`, template literals, `undefined`, arithmetic, comparisons,
 `=== undefined`, `??`, `as Int<…>`, record literals and `r.field`. `===`
 only compares integers, booleans, strings and `undefined`: JS compares arrays
 and records by reference. Calls: functions in the same
@@ -204,8 +204,45 @@ statement) and `xs[i] = v`. JS arrays are shared by reference, so it may
 never get a second name: it can be read, spread (`[...xs]` copies it),
 returned, or passed to a function whose result can't contain an array.
 Storing it in another variable, a record or another array is rejected, and
-so are `T[]` constants, parameters, fields and nested `T[][]`. `map`,
-`filter` and the other array methods aren't in the subset yet.
+so are `T[]` constants, parameters, fields and nested `T[][]`.
+
+### Callbacks
+
+`map`, `filter`, `some`, `every`, `find` and `reduce` take a callback
+written right where it is used, as an arrow function with one expression
+as its body:
+
+```ts
+lines.map((l) => (l.qty * l.price) as Int<0, 100_000_000>)
+lines.filter((l) => l.qty > 0)
+lines.find((l) => l.sku === sku)                 // Line | undefined
+xs.reduce((n: Int<0, 10_000>, l) => Math.min(n + l.qty, 10_000) as Int<0, 10_000>, 0 as Int<0, 10_000>)
+```
+
+- The callback is proved for each element, knowing which element it is:
+  an overflow or a bad index inside it is an error like anywhere else.
+  Contracts see what it did: `map` keeps the length, `filter`'s results all
+  passed the test, `find`'s result passed it, and `every` holds afterwards.
+- Callbacks are pure: no assignments, `++` or `push` inside, and they can't
+  call a function with loops. They may read variables around them.
+- They take the element and its index, not the array (`(x, i) => ...`).
+- `reduce` needs a start value: without one an empty array throws. Its
+  callback is proved for *every* accumulator of the accumulator's type, so
+  give that type a range and keep the result in it (`Math.min(…, cap)`); an
+  unbounded sum doesn't prove, because it could overflow. It can't build
+  arrays.
+- `xs.filter((x) => x !== undefined)` narrows `(T | undefined)[]` to `T[]`,
+  as in TS; each kept element is proved present.
+- `includes` works on arrays of integers, strings and booleans. On records
+  and arrays it compares references, as `===` does.
+- Functions can't be passed around: a parameter, field or constant of
+  function type is rejected, so `xs.filter(isValid)` must be
+  `xs.filter((x) => isValid(x))`. Unverified code could otherwise pass a
+  callback that throws or never returns.
+- Not in the subset: `findIndex`, `indexOf` and `lastIndexOf`, which return
+  -1 when nothing matches (use `find` or `includes`); `sort`, `reverse` and
+  the other methods that change the array; `forEach` (use a loop); and
+  callbacks with `{ ... }` bodies (use a loop).
 
 Verified files import only from `"tsverify"` and other `*.verified.ts`
 files, with named imports: types, records, unions, constants and functions.
