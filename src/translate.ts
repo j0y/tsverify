@@ -344,6 +344,8 @@ export class Translator {
   private consts = new Map<ts.Node, string>();
   private module = "";
   private obligations = 0;
+  /** Records of the current file that a union names as variants → that union. */
+  private namedVariants = new Map<ts.Node, ts.TypeAliasDeclaration>();
   /** Record types by declaration: the alias or interface, and its type literal. */
   private records = new Map<ts.Node, RecordInfo>();
   /** Variants by their type literal. */
@@ -408,11 +410,13 @@ export class Translator {
   /** The Dafny declarations of the current file. */
   private file(): string[] {
     const chunks: string[] = [];
+    this.findNamedVariants();
 
     // Pass 1: imports, type aliases, function signatures.
     for (const st of this.sf.statements) {
       this.guard(() => {
         if (ts.isImportDeclaration(st)) return this.collectImport(st);
+        if ((ts.isTypeAliasDeclaration(st) || ts.isInterfaceDeclaration(st)) && this.namedVariants.has(st)) return; // the union declares it
         if (ts.isTypeAliasDeclaration(st)) return chunks.push(this.typeAlias(st));
         if (ts.isInterfaceDeclaration(st)) return chunks.push(this.recordDecl(st, st.members));
         if (ts.isFunctionDeclaration(st)) return this.collectFunction(st);
@@ -496,7 +500,9 @@ export class Translator {
   private typeAlias(st: ts.TypeAliasDeclaration): string {
     if (st.typeParameters) throw new Unsupported(st, "generic type aliases are not supported");
     if (ts.isTypeLiteralNode(st.type)) return this.recordDecl(st, st.type.members);
-    if (ts.isUnionTypeNode(st.type) && st.type.types.some((t) => ts.isTypeLiteralNode(t))) return this.unionDecl(st, st.type);
+    if (ts.isUnionTypeNode(st.type) && st.type.types.some((t) => ts.isTypeLiteralNode(t) || this.namedRecord(t))) {
+      return this.unionDecl(st, st.type);
+    }
     const target = this.type(st.type);
     const rec = this.recordOf(this.checker.getTypeFromTypeNode(st.type));
     if (rec) this.records.set(st, rec);
@@ -547,8 +553,44 @@ export class Translator {
     return this.mark(st, `datatype ${name} = ${info.ctor}(${fields.join(", ")})`);
   }
 
+  /**
+   * `type Action = Inc | SetTo`: records of this file named in a union become
+   * its variants (declared by the union, as subset types of it), so a `SetTo`
+   * is an `Action` and a narrowed `Action` is a `SetTo`, as in TS.
+   */
+  private findNamedVariants(): void {
+    this.namedVariants = new Map();
+    for (const st of this.sf.statements) {
+      if (!ts.isTypeAliasDeclaration(st) || !ts.isUnionTypeNode(st.type)) continue;
+      for (const m of st.type.types) {
+        const decl = this.namedRecord(m);
+        if (!decl) continue;
+        if (!this.hasTagField(decl)) continue; // stays a plain record; the union reports it
+        if (this.namedVariants.has(decl)) continue; // the later union reports it
+        this.namedVariants.set(decl, st);
+        this.aliases.set(decl.name.text, dafnyName(decl.name.text));
+      }
+    }
+  }
+
+  /** Whether a record has a field of a string literal type, as a variant's tag. */
+  private hasTagField(decl: ts.TypeAliasDeclaration | ts.InterfaceDeclaration): boolean {
+    const members = ts.isInterfaceDeclaration(decl) ? decl.members : (decl.type as ts.TypeLiteralNode).members;
+    return members.some((m) => ts.isPropertySignature(m) && !!m.type && ts.isLiteralTypeNode(m.type) && ts.isStringLiteral(m.type.literal));
+  }
+
+  /** The record declaration (in this file) a union member names, if it names one. */
+  private namedRecord(m: ts.TypeNode): ts.TypeAliasDeclaration | ts.InterfaceDeclaration | undefined {
+    if (!ts.isTypeReferenceNode(m) || !ts.isIdentifier(m.typeName) || m.typeArguments) return undefined;
+    const decl = this.checker.getSymbolAtLocation(m.typeName)?.declarations?.[0];
+    if (!decl || decl.getSourceFile() !== this.sf) return undefined;
+    if (ts.isTypeAliasDeclaration(decl) && ts.isTypeLiteralNode(decl.type)) return decl;
+    if (ts.isInterfaceDeclaration(decl)) return decl;
+    return undefined;
+  }
+
   /** Checks one field declaration of the record or union `owner`. */
-  private recordField_(m: ts.TypeElement, owner: string): { name: ts.Identifier; type: ts.TypeNode } {
+  private recordField_(m: ts.TypeElement, owner: string | string[]): { name: ts.Identifier; type: ts.TypeNode } {
     if (!ts.isPropertySignature(m) || !ts.isIdentifier(m.name) || !m.type) {
       throw new Unsupported(m, "records may only have fields: `readonly name: Type`");
     }
@@ -556,8 +598,9 @@ export class Translator {
       throw new Unsupported(m, "record fields must be `readonly`");
     }
     if (m.questionToken) throw new Unsupported(m, "optional fields (`?:`) are not supported: use `readonly name: T | undefined`");
+    const owners = typeof owner === "string" ? [owner] : owner;
     const self = (n: ts.Node): boolean =>
-      (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && n.typeName.text === owner) || !!ts.forEachChild(n, self);
+      (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && owners.includes(n.typeName.text)) || !!ts.forEachChild(n, self);
     if (self(m.type)) {
       throw new Unsupported(m.type, "recursive records are not in the subset: an unverified caller could pass a cycle");
     }
@@ -572,13 +615,28 @@ export class Translator {
   private unionDecl(st: ts.TypeAliasDeclaration, node: ts.UnionTypeNode): string {
     const tsName = st.name.text;
     const name = dafnyName(tsName);
+    // Each variant: its fields, the nodes TS types point back to, and its name if it has one.
     const members = node.types.map((m) => {
-      if (!ts.isTypeLiteralNode(m)) {
-        throw new Unsupported(m, "write a tagged union's variants inline: `| { readonly kind: \"a\"; ... }`");
+      if (ts.isTypeLiteralNode(m)) return { members: m.members, keys: [m] as ts.Node[], decl: undefined };
+      const decl = this.namedRecord(m);
+      const owner = decl && this.namedVariants.get(decl);
+      if (decl && owner && owner !== st) {
+        throw new Unsupported(m, `\`${decl.name.text}\` is already a variant of \`${owner.name.text}\`; a record can be a variant of one union only`);
       }
-      return m;
+      if (decl && !owner) {
+        throw new Unsupported(m, `\`${decl.name.text}\` has no tag, so it can't be a variant: give it a field like \`readonly kind: "a"\``);
+      }
+      if (!decl || owner !== st) {
+        throw new Unsupported(m, "a union's variants are records: written inline, or declared in this file with `type` or `interface`");
+      }
+      if (ts.isInterfaceDeclaration(decl)) {
+        if (decl.typeParameters || decl.heritageClauses) throw new Unsupported(decl, "variant interfaces may not be generic or use `extends`");
+        return { members: decl.members, keys: [decl] as ts.Node[], decl };
+      }
+      if (decl.typeParameters) throw new Unsupported(decl, "generic record types are not supported");
+      return { members: (decl.type as ts.TypeLiteralNode).members, keys: [decl, decl.type] as ts.Node[], decl };
     });
-    const tagValue = (m: ts.TypeLiteralNode, field: string): string | undefined => {
+    const tagValue = (m: (typeof members)[number], field: string): string | undefined => {
       for (const x of m.members) {
         if (!ts.isPropertySignature(x) || !ts.isIdentifier(x.name) || x.name.text !== field) continue;
         if (x.type && ts.isLiteralTypeNode(x.type) && ts.isStringLiteral(x.type.literal)) return x.type.literal.text;
@@ -600,21 +658,29 @@ export class Translator {
       const v: VariantInfo = { union: info, tag: value, ctor: `${name}'${suffix}`, fields: [] };
       const params: string[] = [];
       for (const x of m.members) {
-        const f = this.recordField_(x, tsName);
+        const f = this.recordField_(x, m.decl ? [tsName, m.decl.name.text] : tsName);
         if (f.name.text === tag) continue;
         const field = `${dafnyName(f.name.text)}'${suffix}`;
         params.push(`${field}: ${this.type(f.type)}`);
         v.fields.push({ ts: f.name.text, dafny: field, type: this.checker.getTypeFromTypeNode(f.type) });
       }
       info.variants.push(v);
-      this.variants.set(m, v);
+      for (const k of m.keys) this.variants.set(k, v);
       return params.length ? `${v.ctor}(${params.join(", ")})` : v.ctor;
     });
     this.shapes.set(info.name, info);
     this.aliases.set(tsName, name);
     this.typeDecls.set(st, info.name);
     this.typeNames.set(name, tsName);
-    return this.mark(st, `datatype ${name} = ${ctors.join(" | ")}`);
+    // A named variant is the union restricted to its constructor.
+    const named = members.flatMap((m, i) => {
+      if (!m.decl) return [];
+      const vname = dafnyName(m.decl.name.text);
+      this.typeDecls.set(m.decl, `${this.module}.${vname}`);
+      this.typeNames.set(vname, m.decl.name.text);
+      return [this.mark(m.decl, `type ${vname} = x: ${name} | x.${info.variants[i]!.ctor}? witness *`)];
+    });
+    return [this.mark(st, `datatype ${name} = ${ctors.join(" | ")}`), ...named].join("\n");
   }
 
   /** The variant a TS type is, if it is exactly one variant of one of this file's unions. */

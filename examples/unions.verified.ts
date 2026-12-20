@@ -66,3 +66,52 @@ export function biggerStep(action: Action): Action {
   if (action.step === 10) return action;
   return { ...action, step: (action.step + 1) as Int<1, 10> };
 }
+
+// Variants can also be named records (or interfaces). A `Move` is an `Event`,
+// and narrowing an `Event` gives a `Move`, as in TS.
+export type Move = { readonly kind: "move"; readonly dx: Int<-10, 10>; readonly dy: Int<-10, 10> };
+export interface Resize {
+  readonly kind: "resize";
+  readonly by: Int<1, 4>;
+}
+export type Reset = { readonly kind: "reset" };
+export type Event = Move | Resize | Reset;
+
+export type Box = { readonly x: Int<-1000, 1000>; readonly y: Int<-1000, 1000>; readonly size: Int<1, 64> };
+
+/** Takes one variant only. */
+export function nudge(box: Box, m: Move): Box {
+  const x = Math.min(Math.max(box.x + m.dx, -1000), 1000) as Int<-1000, 1000>;
+  const y = Math.min(Math.max(box.y + m.dy, -1000), 1000) as Int<-1000, 1000>;
+  return { ...box, x, y };
+}
+
+/** Builds one variant; it is an `Event` wherever one is expected. */
+export function stepRight(): Move {
+  return { kind: "move", dx: 1 as Int<-10, 10>, dy: 0 as Int<-10, 10> };
+}
+
+export function apply(box: Box, e: Event): Box {
+  switch (e.kind) {
+    case "move":
+      return nudge(box, e); // `e` is narrowed to `Move`
+    case "resize": {
+      const size = Math.min(box.size * e.by, 64) as Int<1, 64>;
+      return { ...box, size };
+    }
+    case "reset":
+      return { x: 0 as Int<-1000, 1000>, y: 0 as Int<-1000, 1000>, size: 1 as Int<1, 64> };
+  }
+}
+
+/** A variant value goes where the union is expected. */
+export function replayRight(box: Box): Box {
+  const e = stepRight();
+  return apply(box, e);
+}
+
+/** A narrowed copy keeps its variant type. */
+export function faster(m: Move): Move {
+  if (m.dx === 10) return m;
+  return { ...m, dx: (m.dx + 1) as Int<-10, 10> };
+}

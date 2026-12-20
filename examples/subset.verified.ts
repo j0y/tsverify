@@ -107,7 +107,7 @@ export type Op =
   | { readonly kind: "add"; readonly n: SafeInt }
   | { readonly kind: "neg" };
 
-export type Named = Point | { readonly kind: "z" }; // expect: write a tagged union's variants inline
+export type Named = Point | { readonly kind: "z" }; // expect: `Point` has no tag, so it can't be a variant
 
 export type Untagged =
   | { readonly kind: "a"; readonly n: SafeInt } // expect: a union of records needs a tag
@@ -168,3 +168,14 @@ export function lower(s: string): string {
 export function maybeInTemplate(x: SafeInt | undefined): string {
   return `${x}`; // expect: only strings, integers and booleans can go in a template literal
 }
+
+export type Ping = { readonly kind: "ping" };
+export type Pong = { readonly kind: "pong" };
+export type Net = Ping | Pong;
+export type Echo = Ping | { readonly kind: "echo" }; // expect: `Ping` is already a variant of `Net`
+
+export type WithInt = { readonly kind: "n" } | SafeInt; // expect: a union's variants are records
+
+export type Link = { readonly kind: "link"; readonly next: Link | undefined }; // expect: recursive records are not in the subset
+export type End = { readonly kind: "end" };
+export type Chain = Link | End;

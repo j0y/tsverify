@@ -27,7 +27,7 @@ import {
   withTax,
 } from "../examples/ok.verified.ts";
 import { command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, spaces } from "../examples/strings.verified.ts";
-import { type Action, biggerStep, isEdit, reduce, setTo, START, weight } from "../examples/unions.verified.ts";
+import { type Action, apply, biggerStep, type Box, faster, isEdit, type Move, nudge, reduce, replayRight, setTo, START, stepRight, weight } from "../examples/unions.verified.ts";
 import { addOne, type Cart, cartTotal, discount, EMPTY_CART, type Item, makeItem, type Qty, withCoupon } from "../examples/records.verified.ts";
 
 interface Found {
@@ -245,6 +245,17 @@ test("a verified reducer runs as plain TypeScript", () => {
   assert.deepEqual([weight({ kind: "dec" }), weight({ kind: "set", to: 1 as Nat }), weight({ kind: "freeze" })], [1, 2, 0]);
   assert.deepEqual([setTo(0 as Nat), setTo(5 as Nat)], [{ kind: "dec" }, { kind: "set", to: 5 }]);
   assert.deepEqual(biggerStep({ kind: "setStep", step: 3 as Int<1, 10> }), { kind: "setStep", step: 4 });
+});
+
+test("named union variants run as plain objects", () => {
+  const box = { x: 999, y: 0, size: 20 } as unknown as Box;
+  assert.deepEqual(nudge(box, stepRight()), { x: 1000, y: 0, size: 20 });
+  assert.deepEqual(replayRight({ ...box, x: 1000 as Box["x"] }), { x: 1000, y: 0, size: 20 });
+  assert.deepEqual(apply(box, { kind: "resize", by: 4 as Int<1, 4> }), { x: 999, y: 0, size: 64 });
+  assert.deepEqual(apply(box, { kind: "reset" }), { x: 0, y: 0, size: 1 });
+  const m: Move = { kind: "move", dx: 10 as Int<-10, 10>, dy: 0 as Int<-10, 10> };
+  assert.equal(faster(m), m);
+  assert.deepEqual(faster({ ...m, dx: -3 as Int<-10, 10> }), { kind: "move", dx: -2, dy: 0 });
 });
 
 test("verified string code runs as plain TypeScript", () => {

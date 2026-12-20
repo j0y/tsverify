@@ -186,8 +186,21 @@ a variant's other fields are read once TypeScript has narrowed to it, and the
 proof checks that narrowing again. `{ kind: "set", to }` builds a variant;
 `{ ...a, to }` copies a narrowed one and may not change its tag. Each `case`
 ends in `break`, `return` or `throw` (empty cases share the next body), and
-`default` comes last. Variants written as named types (`type A = Inc | Set`)
-are not supported yet.
+`default` comes last.
+
+Variants can also be named records or interfaces declared in the same file:
+
+```ts
+export type Move = { readonly kind: "move"; readonly dx: Int<-10, 10> };
+export interface Reset { readonly kind: "reset" }
+export type Event = Move | Reset;
+
+export function nudge(box: Box, m: Move): Box { … }   // takes one variant
+// in a `switch (e.kind)`, `case "move": return nudge(box, e);` passes the narrowed `e`
+```
+
+A `Move` is an `Event` wherever one is expected, and an `Event` narrowed to
+`"move"` is a `Move`. A record can be a variant of one union only.
 
 No recursion, direct or mutual: Dafny can prove that recursion terminates,
 but not that it fits in the JS call stack, so a valid input could still
