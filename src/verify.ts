@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import ts from "typescript";
 import { isVerifiedPath } from "./paths.ts";
-import { nodeAt, Translator, type Translation } from "./translate.ts";
+import { nodeAt, preludeDafny, Translator, type Translation } from "./translate.ts";
 
 export interface Diagnostic {
   file: string;
@@ -100,6 +100,32 @@ export function verifyFile(path: string, opts: { timeLimit?: number } = {}): Res
     throw new Error(`dafny verified nothing in ${path}, which has functions or constants:\n${output}`);
   }
   return { diagnostics, dafnyFile, deps };
+}
+
+/** Proves the prelude's own functions and lemmas; returns Dafny's output, or throws. */
+export function verifyPrelude(): string {
+  const dir = mkdtempSync(join(tmpdir(), "tsverify-"));
+  const file = join(dir, "prelude.dfy");
+  writeFileSync(file, preludeDafny());
+  const run = runDafny(["verify", file]);
+  const output = run.stdout + run.stderr;
+  if (run.status !== 0 || !/finished with [1-9]\d* verified, 0 errors/.test(output)) {
+    throw new Error(`the prelude does not verify:\n${output}`);
+  }
+  return output;
+}
+
+/**
+ * Compiles and runs the prelude with `main` as the body of `Main`, for
+ * testing the model against JS: returns what it prints.
+ */
+export function runPrelude(main: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "tsverify-"));
+  const file = join(dir, "check.dfy");
+  writeFileSync(file, `${preludeDafny()}\nmodule TSV_Check {\nimport opened TSV_Prelude\nmethod Main() {\n${main}\n}\n}\n`);
+  const run = runDafny(["run", "--no-verify", file]);
+  if (run.status !== 0) throw new Error(`dafny run failed:\n${run.stdout}${run.stderr}`);
+  return run.stdout.replace(/^Dafny program verifier.*\n+/m, "");
 }
 
 /**

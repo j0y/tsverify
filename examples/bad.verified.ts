@@ -97,3 +97,21 @@ export function nextId(item: Item): Nat {
   const more = addOne(item);
   return more.id; // expect: postcondition
 }
+
+export function third(s: string): string {
+  return s[2]; // expect: string index may be out of range
+}
+
+export function code(s: string): Nat {
+  if (s.length === 0) return 0 as Nat;
+  return s.charCodeAt(s.length) as Nat; // expect: charCodeAt: index may be out of range
+}
+
+export function tail(s: string, from: Nat): string {
+  return s.slice(from); // expect: slice(start, end) needs 0 <= start <= end <= length
+}
+
+/** Unbounded concatenation could pass the engine's string length limit. */
+export function twice(s: string): string {
+  return s + s; // expect: may make a string longer than
+}

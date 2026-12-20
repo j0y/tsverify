@@ -3,8 +3,8 @@ import { type Int, type Nat, type SafeInt, decreases, requires } from "tsverify"
 import { half } from "./caller.ts"; // expect: verified code may only import from "tsverify" and other *.verified.ts files
 import { Qty } from "./records.verified.ts";
 
-export function parse(s: string): SafeInt { // expect: type `string` is not in the verified subset
-  return JSON.parse(s);
+export function parse(s: string): SafeInt {
+  return JSON.parse(s); // expect: call to `JSON.parse` is not in the verified subset
 }
 
 export function float(x: number): SafeInt { // expect: plain `number` is not allowed
@@ -113,10 +113,10 @@ export type Untagged =
   | { readonly kind: "a"; readonly n: SafeInt } // expect: a union of records needs a tag
   | { readonly kind: "a"; readonly m: SafeInt };
 
-export function onInt(n: SafeInt): SafeInt {
-  switch (n) { // expect: `switch` is only supported on a tagged union's tag
+export function onBool(b: boolean): SafeInt {
+  switch (b) { // expect: `switch` is only supported on strings, integers and a tagged union's tag
     default:
-      return n;
+      return 0 as SafeInt;
   }
 }
 
@@ -155,4 +155,16 @@ export function unverifiedConst(): SafeInt {
 
 export function door(): boolean {
   return Qty.is(1); // expect: call to `Qty.is` is not in the verified subset
+}
+
+export function stringPlusInt(s: string, n: SafeInt): string {
+  return s + n; // expect: `+` of a string and a non-string
+}
+
+export function lower(s: string): string {
+  return s.toLowerCase(); // expect: string method `toLowerCase` is not in the verified subset
+}
+
+export function maybeInTemplate(x: SafeInt | undefined): string {
+  return `${x}`; // expect: only strings, integers and booleans can go in a template literal
 }

@@ -40,6 +40,15 @@ export interface Translation {
 
 const LIB_MODULE = "tsverify";
 const MAX_SAFE = 9007199254740991;
+/**
+ * The longest string every engine can make, in UTF-16 code units: V8 on
+ * 32-bit builds (2^28 − 16). Hermes allows 2^28, V8 on 64-bit 2^29 − 24,
+ * SpiderMonkey 2^30 − 2, JavaScriptCore 2^31 − 1. Longer throws RangeError.
+ */
+const MAX_STRING = 268435440;
+
+/** `n < 10^k ==> |digits| <= k`, for every k a safe integer can need: lets proofs bound `${n}`. */
+const DIGIT_BOUNDS = Array.from({ length: 17 }, (_, i) => `  ensures n < ${10n ** BigInt(i + 1)} ==> |r| <= ${i + 1}`).join("\n");
 const RESULT = "result'";
 
 // ---------------------------------------------------------------------------
@@ -78,9 +87,56 @@ function TSV_Min(a: int, b: int): int { if a <= b then a else b }
 function TSV_Max(a: int, b: int): int { if a >= b then a else b }
 // \`T | undefined\`: TSV_None is \`undefined\`, TSV_Some(v) is v.
 datatype TSV_Option<T> = TSV_None | TSV_Some(TSV_value: T)
+// Strings are sequences of UTF-16 code units, as JS \`length\` and indexes count them.
+const TSV_MAX_STRING: int := ${MAX_STRING}
+type TSV_Unit = x: int | 0 <= x <= 65535
+type JsString = s: seq<TSV_Unit> | |s| <= TSV_MAX_STRING
+function TSV_Concat(a: JsString, b: JsString): JsString
+  requires |a| + |b| <= TSV_MAX_STRING # string \`+\` may make a string longer than ${MAX_STRING} code units (the smallest engine limit), which throws
+{ a + b }
+function TSV_At(s: JsString, i: int): JsString
+  requires 0 <= i < |s| # string index may be out of range (JS gives \`undefined\`)
+{ s[i..i + 1] }
+function TSV_CodeAt(s: JsString, i: int): TSV_Unit
+  requires 0 <= i < |s| # charCodeAt: index may be out of range (JS gives NaN)
+{ s[i] }
+function TSV_Slice(s: JsString, i: int, j: int): JsString
+  requires 0 <= i <= j <= |s| # slice(start, end) needs 0 <= start <= end <= length (JS clamps, and counts negative indexes from the end)
+{ s[i..j] }
+predicate TSV_StartsWith(s: JsString, t: JsString) { |t| <= |s| && s[..|t|] == t }
+predicate TSV_EndsWith(s: JsString, t: JsString) { |t| <= |s| && s[|s| - |t|..] == t }
+predicate TSV_OccursAt(s: JsString, t: JsString, k: int) { 0 <= k && k + |t| <= |s| && s[k..k + |t|] == t }
+// JS indexOf: the first position where t occurs, or -1.
+function TSV_IndexOf(s: JsString, t: JsString, from: nat): (r: int)
+  decreases |s| - from
+  ensures -1 <= r <= |s|
+  ensures r >= 0 ==> from <= r && TSV_OccursAt(s, t, r)
+  ensures r >= 0 ==> forall k :: from <= k < r ==> !TSV_OccursAt(s, t, k)
+  ensures r == -1 ==> forall k :: from <= k ==> !TSV_OccursAt(s, t, k)
+{
+  if from + |t| > |s| then -1
+  else if TSV_OccursAt(s, t, from) then from
+  else TSV_IndexOf(s, t, from + 1)
+}
+// \`\${n}\` for an integer: its decimal digits (JS writes no exponent below 10^21, and "0" for -0).
+function TSV_NatStr(n: nat): (r: seq<TSV_Unit>)
+  decreases n
+  ensures 1 <= |r|
+${DIGIT_BOUNDS}
+{ if n < 10 then [48 + n] else TSV_NatStr(n / 10) + [48 + n % 10] }
+function TSV_IntStr(n: int): (r: JsString)
+  requires TSV_Safe(n)
+  ensures |r| <= 17
+{ if n < 0 then [45] + TSV_NatStr(-n) else TSV_NatStr(n) }
+function TSV_BoolStr(b: bool): JsString { if b then [116, 114, 117, 101] else [102, 97, 108, 115, 101] }
 }
 // end prelude
 `;
+
+/** The prelude on its own, for proving it: runs only prove the file's module, so they trust it. */
+export function preludeDafny(): string {
+  return buildPrelude().text;
+}
 
 function buildPrelude(): { text: string; hints: Map<number, string>; lines: number } {
   const hints = new Map<number, string>();
@@ -651,6 +707,7 @@ export class Translator {
 
   private type(node: ts.TypeNode): string {
     if (node.kind === ts.SyntaxKind.BooleanKeyword) return "bool";
+    if (node.kind === ts.SyntaxKind.StringKeyword) return "JsString";
     if (node.kind === ts.SyntaxKind.NumberKeyword) {
       throw new Unsupported(node, "plain `number` is not allowed in verified code; use Int<Lo, Hi> (or SafeInt, Nat)");
     }
@@ -1037,9 +1094,11 @@ export class Translator {
       const base = (t as ts.UnionType).types.filter((x) => !(x.flags & ts.TypeFlags.Undefined));
       if (base.every((x) => this.isNumberish(x))) return "TSV_Option<int>";
       if (base.every((x) => this.isBoolish(x))) return "TSV_Option<bool>";
+      if (base.every((x) => this.isStringish(x))) return "TSV_Option<JsString>";
     }
     if (this.isNumberish(t)) return "int";
     if (this.isBoolish(t)) return "bool";
+    if (this.isStringish(t)) return "JsString";
     if (this.checker.isArrayType(t)) return "";
     if (ts.isObjectLiteralExpression(init)) throw new Unsupported(init, "give the record a type: `const r: R = { ... }`");
     const shape = this.recordShape(t, init);
@@ -1079,6 +1138,10 @@ export class Translator {
       }
       if (this.isOptional(declared)) {
         throw new Unsupported(e, "compound assignment to a `T | undefined` variable: compute into a plain variable first");
+      }
+      if (this.isStringish(this.typeOf(e.left))) {
+        if (e.operatorToken.kind !== ts.SyntaxKind.PlusEqualsToken) throw new Unsupported(e, "only `+=` works on strings");
+        return `${target} := ${this.mark(e, `TSV_Concat(${target}, ${this.stringExpr(e.right, c)})`)};`;
       }
       const f = ops[e.operatorToken.kind];
       if (f) return `${target} := ${this.mark(e, `${f}(${target}, ${this.expr(e.right, c)})`)};`;
@@ -1133,10 +1196,21 @@ export class Translator {
   private switchStmt(s: ts.SwitchStatement, c: Ctx): string {
     const d = s.expression;
     const u = ts.isPropertyAccessExpression(d) ? this.unionOf(this.typeOf(d.expression)) : undefined;
-    if (!u || !ts.isPropertyAccessExpression(d) || d.name.text !== u.tag) {
-      throw new Unsupported(d, "`switch` is only supported on a tagged union's tag: `switch (a.kind)`");
+    let test: (lit: ts.Expression) => string | undefined;
+    if (u && ts.isPropertyAccessExpression(d) && d.name.text === u.tag) {
+      const tagged = ts.factory.createPropertyAccessExpression(d.expression, u.tag);
+      test = (lit) => this.tagTest(tagged, lit, c);
+    } else if (this.isStringish(this.typeOf(d)) || this.isNumberish(this.typeOf(d))) {
+      // `switch` compares with `===`: by value for strings and integers alike.
+      const subject = this.expr(d, { ...c, allowMethodCall: false });
+      test = (lit) => {
+        const isLit = ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit) || ts.isNumericLiteral(lit) ||
+          (ts.isPrefixUnaryExpression(lit) && lit.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(lit.operand));
+        return isLit ? `(${subject} == ${this.expr(lit, c)})` : undefined;
+      };
+    } else {
+      throw new Unsupported(d, "`switch` is only supported on strings, integers and a tagged union's tag (`switch (a.kind)`)");
     }
-    const subject = d.expression;
     const branches: string[] = [];
     let tests: string[] = [];
     let fallback: string | undefined;
@@ -1146,8 +1220,8 @@ export class Translator {
         if (i !== clauses.length - 1) throw new Unsupported(cl, "`default` must be the last clause");
         if (tests.length) throw new Unsupported(cl, "a `case` may not fall through into `default`");
       } else {
-        const t = this.tagTest(ts.factory.createPropertyAccessExpression(subject, u.tag), cl.expression, c);
-        if (!t) throw new Unsupported(cl.expression, `\`case\` needs a string literal: one of the \`${u.tag}\` values`);
+        const t = test(cl.expression);
+        if (!t) throw new Unsupported(cl.expression, "`case` needs a literal");
         tests.push(this.mark(cl.expression, t));
       }
       let body = [...cl.statements];
@@ -1200,6 +1274,22 @@ export class Translator {
     if (t.isIntersection()) return t.types.some((x) => this.isNumberish(x));
     if (t.isUnion()) return t.types.every((x) => this.isNumberish(x));
     return false;
+  }
+
+  private isStringish(t: ts.Type): boolean {
+    if (t.flags & ts.TypeFlags.StringLike) return true;
+    if (t.isUnion()) return t.types.every((x) => this.isStringish(x));
+    return false;
+  }
+
+  /** A string's UTF-16 code units, as a Dafny sequence. */
+  private stringLiteral(text: string): string {
+    return `[${Array.from({ length: text.length }, (_, i) => text.charCodeAt(i)).join(", ")}]`;
+  }
+
+  private stringExpr(e: ts.Expression, c: Ctx): string {
+    if (!this.isStringish(this.typeOf(e))) throw new Unsupported(e, "expected a string");
+    return this.expr(e, c);
   }
 
   private isBoolish(t: ts.Type): boolean {
@@ -1319,6 +1409,9 @@ export class Translator {
       if (!Number.isSafeInteger(v)) throw new Unsupported(e, "only safe integer literals are supported");
       return String(v);
     }
+    if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return this.stringLiteral(e.text);
+    if (ts.isTemplateExpression(e)) return this.template(e, c);
+    if (ts.isTaggedTemplateExpression(e)) throw new Unsupported(e, "tagged templates are not supported");
     if (e.kind === ts.SyntaxKind.TrueKeyword) return "true";
     if (e.kind === ts.SyntaxKind.FalseKeyword) return "false";
     if (ts.isIdentifier(e)) return this.identifier(e, c);
@@ -1336,7 +1429,7 @@ export class Translator {
     }
     if (ts.isPropertyAccessExpression(e)) {
       if (e.questionDotToken) throw new Unsupported(e, "`?.` is not supported: check for `undefined` first");
-      if (e.name.text === "length" && this.checker.isArrayType(this.typeOf(e.expression))) {
+      if (e.name.text === "length" && (this.checker.isArrayType(this.typeOf(e.expression)) || this.isStringish(this.typeOf(e.expression)))) {
         return `|${this.expr(e.expression, inner)}|`;
       }
       if (this.recordField(e)) {
@@ -1358,6 +1451,9 @@ export class Translator {
       throw new Unsupported(e, `\`${e.getText(this.sf)}\` is not in the verified subset`);
     }
     if (ts.isElementAccessExpression(e)) {
+      if (this.isStringish(this.typeOf(e.expression))) {
+        return `TSV_At(${this.expr(e.expression, inner)}, ${this.intExpr(e.argumentExpression, inner)})`;
+      }
       if (!this.checker.isArrayType(this.typeOf(e.expression))) {
         throw new Unsupported(e, "indexing is only supported on arrays");
       }
@@ -1430,6 +1526,28 @@ export class Translator {
     const missing = rec.fields.filter((f) => !set.has(f.dafny));
     if (missing.length) throw new Unsupported(e, `missing field \`${missing[0]!.ts}\``);
     return `${this.q(rec.module, rec.ctor)}(${rec.fields.map((f) => set.get(f.dafny)).join(", ")})`;
+  }
+
+  /**
+   * `a${x}b` → concatenations. Pieces may be strings, Ints (decimal, as JS
+   * writes every safe integer) and booleans; anything else, `undefined` in
+   * particular, would print something the type doesn't say.
+   */
+  private template(e: ts.TemplateExpression, c: Ctx): string {
+    const pieces: string[] = [];
+    if (e.head.text) pieces.push(this.stringLiteral(e.head.text));
+    for (const span of e.templateSpans) {
+      const x = span.expression;
+      const t = this.typeOf(x);
+      if (this.isStringish(t)) pieces.push(this.expr(x, c));
+      else if (this.isNumberish(t)) pieces.push(this.mark(x, `TSV_IntStr(${this.expr(x, c)})`));
+      else if (this.isBoolish(t)) pieces.push(`TSV_BoolStr(${this.expr(x, c)})`);
+      else throw new Unsupported(x, "only strings, integers and booleans can go in a template literal");
+      if (span.literal.text) pieces.push(this.stringLiteral(span.literal.text));
+    }
+    if (pieces.length === 0) return "[]";
+    if (c.spec) return `(${pieces.join(" + ")})`;
+    return pieces.reduce((acc, p) => `TSV_Concat(${acc}, ${p})`);
   }
 
   /** `{ kind: "add", item }` picks the variant by its tag; `{ ...a, item }` copies a narrowed one. */
@@ -1541,6 +1659,14 @@ export class Translator {
       [K.MinusToken]: ["TSV_Sub", "-"],
       [K.AsteriskToken]: ["TSV_Mul", "*"],
     };
+    if (op === K.PlusToken && (this.isStringish(this.typeOf(e.left)) || this.isStringish(this.typeOf(e.right)))) {
+      if (!this.isStringish(this.typeOf(e.left)) || !this.isStringish(this.typeOf(e.right))) {
+        throw new Unsupported(e, "`+` of a string and a non-string: use a template literal, `${a}${b}`");
+      }
+      const l = this.expr(e.left, c);
+      const r = this.expr(e.right, c);
+      return c.spec ? `(${l} + ${r})` : `TSV_Concat(${l}, ${r})`;
+    }
     const a = arith[op];
     if (a) {
       const l = this.intExpr(e.left, c);
@@ -1580,16 +1706,17 @@ export class Translator {
         if (undef) return `(${this.asOption(undef, c)}).${neg ? "TSV_Some?" : "TSV_None?"}`;
         // Dafny compares by value, JS compares arrays and records by reference.
         const base = (t: ts.Type) => (t.isUnion() ? t.types : [t]).filter((x) => !(x.flags & ts.TypeFlags.Undefined));
-        const prim = (t: ts.Type) => base(t).every((x) => this.isNumberish(x) || this.isBoolish(x));
+        const prim = (t: ts.Type) => base(t).every((x) => this.isNumberish(x) || this.isBoolish(x) || this.isStringish(x));
         if (!prim(lt) || !prim(rt)) {
-          throw new Unsupported(e, "`===` is only supported on integers, booleans and `undefined` (JS compares arrays and records by reference)");
+          throw new Unsupported(e, "`===` is only supported on integers, booleans, strings and `undefined` (JS compares arrays and records by reference)");
         }
         return `(${this.asOption(e.left, c)} ${neg ? "!=" : "=="} ${this.asOption(e.right, c)})`;
       }
-      const prim = (t: ts.Type) => this.isNumberish(t) || this.isBoolish(t);
+      // Strings compare by value in JS too.
+      const prim = (t: ts.Type) => this.isNumberish(t) || this.isBoolish(t) || this.isStringish(t);
       // Dafny compares sequences by value, JS compares arrays by reference.
       if (!prim(lt) || !prim(rt)) {
-        throw new Unsupported(e, "`===` is only supported on integers, booleans and `undefined` (JS compares arrays and records by reference)");
+        throw new Unsupported(e, "`===` is only supported on integers, booleans, strings and `undefined` (JS compares arrays and records by reference)");
       }
       const dop = op === K.EqualsEqualsEqualsToken ? "==" : "!=";
       return `(${this.expr(e.left, c)} ${dop} ${this.expr(e.right, c)})`;
@@ -1603,6 +1730,40 @@ export class Translator {
     }
     if (op >= K.FirstAssignment && op <= K.LastAssignment) throw new Unsupported(e, "assignments are only allowed as statements");
     throw new Unsupported(e.operatorToken, `operator \`${e.operatorToken.getText(this.sf)}\` is not supported yet`);
+  }
+
+  /** The string methods whose JS meaning the prelude models exactly, for the arguments it allows. */
+  private stringMethod(e: ts.CallExpression, callee: ts.PropertyAccessExpression, c: Ctx): string {
+    if (callee.questionDotToken || e.questionDotToken) throw new Unsupported(e, "`?.` is not supported: check for `undefined` first");
+    const s = this.expr(callee.expression, c);
+    const args = e.arguments;
+    const name = callee.name.text;
+    const n = (k: number) => {
+      if (args.length !== k) throw new Unsupported(e, `\`${name}\` takes ${k} argument${k === 1 ? "" : "s"} here`);
+    };
+    switch (name) {
+      case "charCodeAt":
+        n(1);
+        return `TSV_CodeAt(${s}, ${this.intExpr(args[0]!, c)})`;
+      case "slice": {
+        if (args.length < 1 || args.length > 2) throw new Unsupported(e, "`slice` takes a start and an optional end");
+        const end = args[1] ? this.intExpr(args[1], c) : `|${s}|`;
+        return `TSV_Slice(${s}, ${this.intExpr(args[0]!, c)}, ${end})`;
+      }
+      case "indexOf":
+        n(1);
+        return `TSV_IndexOf(${s}, ${this.stringExpr(args[0]!, c)}, 0)`;
+      case "includes":
+        n(1);
+        return `(TSV_IndexOf(${s}, ${this.stringExpr(args[0]!, c)}, 0) >= 0)`;
+      case "startsWith":
+        n(1);
+        return `TSV_StartsWith(${s}, ${this.stringExpr(args[0]!, c)})`;
+      case "endsWith":
+        n(1);
+        return `TSV_EndsWith(${s}, ${this.stringExpr(args[0]!, c)})`;
+    }
+    throw new Unsupported(callee.name, `string method \`${name}\` is not in the verified subset`);
   }
 
   private call(e: ts.CallExpression, c: Ctx): string {
@@ -1644,6 +1805,9 @@ export class Translator {
       return `${this.q(fi.module, fi.name)}(${e.arguments.map((a, i) => this.coerce(this.expr(a, inner), a, params[i])).join(", ")})`;
     }
 
+    if (ts.isPropertyAccessExpression(callee) && this.isStringish(this.typeOf(callee.expression))) {
+      return this.stringMethod(e, callee, inner);
+    }
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Math") {
       const name = callee.name.text;
       const args = e.arguments;

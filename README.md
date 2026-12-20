@@ -12,8 +12,8 @@ as written.
 
 "Cannot fail" means: no out-of-range index, no integer outside its declared
 `Int<Lo, Hi>` range, no arithmetic leaving ±(2^53 − 1), no fractional or
-by-zero division, no reachable `throw`, no infinite loop, and every
-`ensures` holds.
+by-zero division, no string longer than every engine allows, no reachable
+`throw`, no infinite loop, and every `ensures` holds.
 
 Like SPARK, tsverify proves the verified code, not the code around it.
 Calls between verified functions, in one file or across verified files,
@@ -102,7 +102,10 @@ export function averageWith(input: string): Percent | "invalid" {
 contract, which the optional lint rules catch.
 
 ## What is proved
-- array indexes are in range
+- array and string indexes are in range
+- string `+` never makes a string longer than 268,435,440 UTF-16 code units,
+  the smallest engine limit (V8 on 32-bit; Hermes allows 2^28, V8 on 64-bit
+  2^29 − 24), past which JS throws `RangeError`
 - every value stored in an `Int<Lo, Hi>` (variable, parameter, return, constant) is in range
 - `+ - *` never leave ±(2^53 − 1); `/` is exact and never divides by zero
 - `requires` holds at every call (only functions that aren't exported may
@@ -116,14 +119,16 @@ overflow-eliminated mode.
 
 ## The subset
 Types: `Int<Lo, Hi>` with any safe-integer bounds (plus `SafeInt` and
-`Nat`), `boolean`, `readonly T[]`, readonly records, tagged unions of
-records, and `T | undefined` of those (no other unions, no `null`). Statements: `const`/`let`, assignment, `+=` etc., `++`,
-`if`, `switch` on a union's tag, `while`, `for`, `break`, `return` (also bare `return;` and falling off
-the end in a `T | undefined` function, as in JS), `throw`. Expressions:
-integer and array literals (no spreads or holes), `undefined`, arithmetic,
-comparisons, `=== undefined`, `??`, `as Int<…>`, record literals and
-`r.field`. `===` only compares integers, booleans and `undefined`: JS compares
-arrays and records by reference. Calls: functions in the same
+`Nat`), `boolean`, `string`, `readonly T[]`, readonly records, tagged unions
+of records, and `T | undefined` of those (no other unions, no `null`).
+Statements: `const`/`let`, assignment, `+=` etc., `++`, `if`, `switch` (on a
+string, an integer or a union's tag), `while`, `for`, `break`, `return` (also
+bare `return;` and falling off the end in a `T | undefined` function, as in
+JS), `throw`. Expressions: integer, string and array literals (no spreads or
+holes), template literals, `undefined`, arithmetic, comparisons,
+`=== undefined`, `??`, `as Int<…>`, record literals and `r.field`. `===`
+only compares integers, booleans, strings and `undefined`: JS compares arrays
+and records by reference. Calls: functions in the same
 file or imported from another verified file, `Math.floor/abs/min/max`.
 Anything else is reported as outside the subset.
 
@@ -186,7 +191,23 @@ throw `RangeError: Maximum call stack size exceeded`. Use a loop.
 narrowing inside a `forall` arrow for a `let` variable that the loop
 reassigns; write `x ?? 0` there instead.
 
-Planned: strings.
+Strings are sequences of UTF-16 code units, which is what JS `length`,
+indexes and `charCodeAt` count (an emoji is two). Supported, with JS's exact
+meaning:
+
+| | |
+|---|---|
+| `s.length`, `s[i]`, `s.charCodeAt(i)` | `i` proved in range (JS would give `undefined` / `NaN`) |
+| `a + b`, `s += t`, `` `${x}` `` | proved under the length limit; template pieces are strings, Ints (decimal, as JS prints them) and booleans |
+| `s.slice(start, end?)` | proved `0 <= start <= end <= length` (JS clamps, and counts negative indexes from the end) |
+| `s.indexOf(t)` | an `Int<-1, …>`: the proof makes callers handle `-1` |
+| `s.includes(t)`, `s.startsWith(t)`, `s.endsWith(t)`, `===` | |
+
+Not supported: `<` on strings, case conversion and anything locale- or
+Unicode-table-dependent (`toUpperCase("ß")` is `"SS"`), `trim`, `split`,
+`replace`, regular expressions, `Number(s)` / `parseInt` (parse digits with
+`charCodeAt`, as in `examples/strings.verified.ts`), and `+` between a string
+and a number (use a template).
 
 ## Optional lint rules
 
@@ -252,6 +273,8 @@ unchecked indexing isn't caught.
 ## What is trusted
 - `src/translate.ts`: a JS construct is translated only where the Dafny
   model matches JS semantics exactly. A translation bug is a soundness bug.
+  Its prelude (the Dafny models of JS operations) is proved by the tests, and
+  also compiled and run against JS on several hundred inputs.
 - Dafny and its solver.
 - `tsc`: verified files must type-check; the translation reads their types.
 - Arguments are plain data. TypeScript accepts a class instance with getters,

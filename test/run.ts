@@ -7,7 +7,7 @@ import { ESLint } from "eslint";
 import { type Int, type Nat, type SafeInt } from "tsverify";
 import tsverifyEslint from "tsverify/eslint";
 import { isVerifiedPath, proveFiles } from "../src/check.ts";
-import { verifyFile } from "../src/verify.ts";
+import { runPrelude, verifyFile, verifyPrelude } from "../src/verify.ts";
 import { first, half, scoreAt, warmest } from "../examples/caller.ts";
 import {
   avg,
@@ -22,6 +22,7 @@ import {
   splitEvenly,
   total,
 } from "../examples/ok.verified.ts";
+import { command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, spaces } from "../examples/strings.verified.ts";
 import { type Action, biggerStep, isEdit, reduce, setTo, START, weight } from "../examples/unions.verified.ts";
 import { addOne, type Cart, cartTotal, discount, EMPTY_CART, type Item, makeItem, type Qty, withCoupon } from "../examples/records.verified.ts";
 
@@ -55,7 +56,66 @@ function golden(file: string, got: Found[]): void {
 
 // ---- the prover -----------------------------------------------------------
 
-for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts", "examples/shop.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
+test("the prelude (Dafny models of JS operations) is proved", () => {
+  verifyPrelude();
+});
+
+// The prelude is the model each JS operation is proved against: run it on
+// many inputs and compare with what JS computes.
+test("the prelude computes what JS computes", () => {
+  let seed = 1;
+  const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const units = (x: string) => `[${Array.from({ length: x.length }, (_, i) => x.charCodeAt(i)).join(", ")}]`;
+  const str = () => Array.from({ length: rand(7) }, () => ["a", "b", "\u{1F600}", "\u00e9"][rand(4)]).join("");
+  const cases: { dafny: string; js: string }[] = [];
+  const add = (dafny: string, js: string | number | boolean) =>
+    cases.push({ dafny, js: typeof js === "string" ? js : String(js) });
+
+  const ints = [0, -0, 1, -1, 9, -9, 10, -10, 99, 100, MAX, -MAX, 2 ** 52, -(2 ** 52), 123456789012345];
+  for (let i = 0; i < 60; i++) ints.push(rand(2) ? rand(2 ** 31) * rand(2 ** 22) : -rand(2 ** 31));
+  for (const n of ints) add(`TSV_IntStr(${Object.is(n, -0) ? 0 : n})`, units(`${n}`));
+  add("TSV_BoolStr(true)", units(`${true}`));
+  add("TSV_BoolStr(false)", units(`${false}`));
+
+  // Math.floor(a / b) rounds the float quotient first: probe where that could cross an integer.
+  const divs: [number, number][] = [[MAX, 1], [MAX, 2], [MAX, MAX], [-MAX, 3], [-1, 2], [-7, 2], [7, 2], [0, 5]];
+  for (const b of [2 ** 52, 2 ** 52 - 1, 2 ** 51 + 1, 3, 2 ** 26 + 1]) {
+    for (const k of [1, 2, 3]) {
+      const a = k * b - 1;
+      if (Math.abs(a) <= MAX) divs.push([a, b], [-a, b]);
+    }
+  }
+  for (let i = 0; i < 60; i++) divs.push([rand(2 ** 31) * rand(2 ** 22) - 2 ** 51, 1 + rand(2 ** 30)]);
+  for (const [a, b] of divs) {
+    add(`TSV_FloorDiv(${a}, ${b})`, Math.floor(a / b));
+    if (a >= 0) add(`TSV_Mod(${a}, ${b})`, a % b);
+    if (a % b === 0) add(`TSV_Div(${a}, ${b})`, a / b);
+  }
+
+  for (let i = 0; i < 80; i++) {
+    const s = str();
+    const t = rand(3) ? str().slice(0, rand(3)) : s.slice(rand(s.length + 1));
+    add(`TSV_IndexOf(${units(s)}, ${units(t)}, 0)`, s.indexOf(t));
+    add(`TSV_StartsWith(${units(s)}, ${units(t)})`, s.startsWith(t));
+    add(`TSV_EndsWith(${units(s)}, ${units(t)})`, s.endsWith(t));
+    add(`TSV_Concat(${units(s)}, ${units(t)})`, units(s + t));
+    const j = rand(s.length + 1);
+    const k = j + rand(s.length - j + 1);
+    add(`TSV_Slice(${units(s)}, ${j}, ${k})`, units(s.slice(j, k)));
+    if (s.length > 0) {
+      const at = rand(s.length);
+      add(`TSV_At(${units(s)}, ${at})`, units(s[at]!));
+      add(`TSV_CodeAt(${units(s)}, ${at})`, s.charCodeAt(at));
+    }
+  }
+
+  const out = runPrelude(cases.map((c) => `print ${c.dafny}, "\\n";`).join("\n")).trim().split("\n");
+  assert.equal(out.length, cases.length);
+  cases.forEach((c, i) => assert.equal(out[i], c.js, `${c.dafny}: the model gives ${out[i]}, JS gives ${c.js}`));
+});
+
+for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts", "examples/shop.verified.ts", "examples/strings.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
   test(`prove ${file}`, () => golden(file, verifyFile(file).diagnostics));
 }
 
@@ -177,6 +237,21 @@ test("a verified reducer runs as plain TypeScript", () => {
   assert.deepEqual([weight({ kind: "dec" }), weight({ kind: "set", to: 1 as Nat }), weight({ kind: "freeze" })], [1, 2, 0]);
   assert.deepEqual([setTo(0 as Nat), setTo(5 as Nat)], [{ kind: "dec" }, { kind: "set", to: 5 }]);
   assert.deepEqual(biggerStep({ kind: "setStep", step: 3 as Int<1, 10> }), { kind: "setStep", step: 4 });
+});
+
+test("verified string code runs as plain TypeScript", () => {
+  assert.deepEqual(["0", "42", "999999999999999", "007"].map(parseNat), [0, 42, 999999999999999, 7]);
+  assert.deepEqual(["", "4 2", "-1", "1e3", "1000000000000000", "\u0661"].map(parseNat), [undefined, undefined, undefined, undefined, undefined, undefined]);
+  assert.equal(label(3 as Int<0, 1000>, false), "3 items, done: false");
+  assert.equal(greet("Ann"), "Hello, Ann!");
+  assert.equal(greet("x".repeat(101)), undefined);
+  assert.deepEqual([firstWord("one two"), firstWord("solo"), firstWord(" lead")], ["one", "solo", ""]);
+  assert.deepEqual([initial("\u{1F600}x"), initial("")], ["\ud83d", undefined]); // a code unit, as JS indexes
+  assert.deepEqual([isCommand("/go"), isCommand("/go "), isCommand("go")], [true, false, false]);
+  assert.deepEqual(["/start", "/quit", "/other", "hi"].map(command), [1, 2, 3, 0]);
+  assert.equal(repeat("ab", 3 as Int<0, 100>), "ababab");
+  assert.equal(spaces("a b  c"), 3);
+  assert.deepEqual([noSpaces("abc"), noSpaces("a c")], [true, false]);
 });
 
 test("from and is never throw", () => {
