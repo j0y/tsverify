@@ -1,5 +1,7 @@
 // Constructs outside the verified subset are rejected before any proof runs.
 import { type Int, type Nat, type SafeInt, decreases, requires } from "tsverify";
+import { half } from "./caller.ts"; // expect: verified code may only import from "tsverify" and other *.verified.ts files
+import { Qty } from "./records.verified.ts";
 
 export function parse(s: string): SafeInt { // expect: type `string` is not in the verified subset
   return JSON.parse(s);
@@ -145,4 +147,12 @@ export function copyAny(op: Op): Op {
 export function retag(op: Op): Op {
   if (op.kind !== "add") return op;
   return { ...op, kind: "neg" }; // expect: a copy keeps its variant
+}
+
+export function unverifiedConst(): SafeInt {
+  return half as SafeInt; // expect: `half` is not a verified constant or function
+}
+
+export function door(): boolean {
+  return Qty.is(1); // expect: call to `Qty.is` is not in the verified subset
 }

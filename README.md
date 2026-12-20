@@ -16,8 +16,8 @@ by-zero division, no reachable `throw`, no infinite loop, and every
 `ensures` holds.
 
 Like SPARK, tsverify proves the verified code, not the code around it.
-Calls between functions in a verified file are proved to meet the
-contract. Calls from unverified code are the caller's responsibility, and
+Calls between verified functions, in one file or across verified files,
+are proved to meet the contract. Calls from unverified code are the caller's responsibility, and
 tsverify makes no claim about that code: TypeScript is unsound by design
 (casts, `any`, unchecked indexing, …), and no set of rules makes it sound.
 What tsverify does is keep that boundary small and explicit:
@@ -41,7 +41,7 @@ What tsverify does is keep that boundary small and explicit:
 ```sh
 npm install -D github:<owner>/tsverify      # pin with #<tag or commit>
 npx tsverify                                # prove every *.verified.ts file
-npx tsverify src/grades.verified.ts         # or just these
+npx tsverify src/grades.verified.ts         # or just these, and the verified files they import
 ```
 
 The project's `*.verified.ts` files come from the `tsconfig.json` found from
@@ -124,8 +124,14 @@ integer and array literals (no spreads or holes), `undefined`, arithmetic,
 comparisons, `=== undefined`, `??`, `as Int<…>`, record literals and
 `r.field`. `===` only compares integers, booleans and `undefined`: JS compares
 arrays and records by reference. Calls: functions in the same
-file, `Math.floor/abs/min/max`. Anything else is reported as outside the
-subset.
+file or imported from another verified file, `Math.floor/abs/min/max`.
+Anything else is reported as outside the subset.
+
+Verified files import only from `"tsverify"` and other `*.verified.ts`
+files, with named imports: types, records, unions, constants and functions.
+A file's proof relies on the contracts of what it imports, so proving a file
+proves the verified files it imports too, in the same run. Verified files
+may not import each other in a cycle.
 
 Records are named types whose fields are all `readonly`:
 
@@ -180,7 +186,7 @@ throw `RangeError: Maximum call stack size exceeded`. Use a loop.
 narrowing inside a `forall` arrow for a `let` variable that the loop
 reassigns; write `x ?? 0` there instead.
 
-Planned, in order: calls between verified files, strings.
+Planned: strings.
 
 ## Optional lint rules
 
@@ -270,7 +276,7 @@ node src/cli.ts --emit file.verified.ts     # also print the path of the generat
 - `src/lib.ts`: runtime library (no-op contracts, `Int` types, `intRange`)
 - `src/translate.ts`: subset checker + TS → Dafny translation, with span map
 - `src/verify.ts`: type-check, translate, run Dafny, map errors back to TS
-- `src/check.ts`: find and prove the project's `*.verified.ts` files
+- `src/check.ts`: find and prove the project's `*.verified.ts` files, and the verified files they import
 - `src/eslint.ts`: the optional lint rules, exported as `tsverify/eslint`
 - `src/cli.ts`: command line
 - `examples/`, `test/run.ts`: golden tests (`// expect:` comments);

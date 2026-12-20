@@ -25,6 +25,10 @@ export interface Span {
 
 export interface Translation {
   dafny: string;
+  /** Selects the symbols of the file being proved, for Dafny's --filter-symbol. */
+  filter: string;
+  /** How many functions and constants that file has: Dafny must verify something if any. */
+  obligations: number;
   spans: Span[];
   /** Prelude line number → explanation, for "precondition failed" errors. */
   preludeHints: Map<number, string>;
@@ -41,8 +45,11 @@ const RESULT = "result'";
 // ---------------------------------------------------------------------------
 // Prelude: Dafny models of the JS operations the subset allows. Each
 // `requires` line is tagged (after `#`) with the message shown when it fails.
+// Only the proved file's module is verified, so the prelude is trusted, like
+// the rest of this file.
 
 const PRELUDE = `// tsverify prelude
+module TSV_Prelude {
 const TSV_MAX: int := ${MAX_SAFE}
 predicate TSV_Safe(x: int) { -TSV_MAX <= x <= TSV_MAX }
 type JsArray<T> = s: seq<T> | |s| <= 4294967295
@@ -71,6 +78,7 @@ function TSV_Min(a: int, b: int): int { if a <= b then a else b }
 function TSV_Max(a: int, b: int): int { if a >= b then a else b }
 // \`T | undefined\`: TSV_None is \`undefined\`, TSV_Some(v) is v.
 datatype TSV_Option<T> = TSV_None | TSV_Some(TSV_value: T)
+}
 // end prelude
 `;
 
@@ -185,6 +193,8 @@ const PREDEFINED_INTS: Record<string, [number, number]> = {
 interface FnInfo {
   decl: ts.FunctionDeclaration;
   name: string;
+  /** Dafny module of the file declaring it. */
+  module: string;
   mode: "function" | "method";
   isVoid: boolean;
   /** Declared return type, for wrapping results into `T | undefined`. */
@@ -194,7 +204,10 @@ interface FnInfo {
 
 /** A named readonly record type: `type R = { readonly a: A; ... }` or an interface. */
 interface RecordInfo {
-  /** Dafny datatype name. */
+  module: string;
+  /** Dafny datatype name inside its module. */
+  local: string;
+  /** Dafny datatype name, qualified by its module. */
   name: string;
   /** Dafny constructor name; `'` keeps it apart from every user name. */
   ctor: string;
@@ -210,6 +223,9 @@ interface Field {
 
 /** `type U = | { readonly kind: "a"; ... } | { readonly kind: "b"; ... }`. */
 interface UnionInfo {
+  module: string;
+  local: string;
+  /** Dafny datatype name, qualified by its module. */
   name: string;
   tsName: string;
   /** The field whose string literal tells the variants apart. */
@@ -233,17 +249,30 @@ interface Ctx {
   fn: FnInfo;
 }
 
+/**
+ * Translates one verified file together with the verified files it imports.
+ * Each file becomes a Dafny module; names from another file are qualified by
+ * its module. Int range types are structural, so they share one module.
+ */
 export class Translator {
   private problems: Problem[] = [];
   private nodes: ts.Node[] = [];
   private intTypes = new Map<string, [number, number]>();
   private typeNames = new Map<string, string>();
+  /** TS type name in the current file (declared or imported) → Dafny type. */
   private aliases = new Map<string, string>();
   private fns = new Map<ts.Declaration, FnInfo>();
-  /** Local name → name exported by the tsverify library. */
+  /** Local name → name exported by the tsverify library, in the current file. */
   private libImports = new Map<string, string>();
   private tempCounter = 0;
   private exportedNames = new Set<string>();
+  private modules = new Map<ts.SourceFile, string>();
+  /** Type alias / interface declarations → qualified Dafny type. */
+  private typeDecls = new Map<ts.Node, string>();
+  /** Top-level constants → their file's Dafny module. */
+  private consts = new Map<ts.Node, string>();
+  private module = "";
+  private obligations = 0;
   /** Record types by declaration: the alias or interface, and its type literal. */
   private records = new Map<ts.Node, RecordInfo>();
   /** Variants by their type literal. */
@@ -251,15 +280,62 @@ export class Translator {
   /** Records and unions by TS name, as `recordShape` reports them. */
   private shapes = new Map<string, RecordInfo | UnionInfo>();
 
-  private readonly sf: ts.SourceFile;
+  private sf!: ts.SourceFile;
+  private readonly files: readonly ts.SourceFile[];
   private readonly checker: ts.TypeChecker;
 
-  constructor(sf: ts.SourceFile, checker: ts.TypeChecker) {
-    this.sf = sf;
+  /** `files`: the imported verified files, each after its own imports, then the file to prove. */
+  constructor(files: readonly ts.SourceFile[], checker: ts.TypeChecker) {
+    this.files = files;
     this.checker = checker;
   }
 
   run(): Translation {
+    const out: string[] = [];
+    this.files.forEach((sf, i) => {
+      const base = sf.fileName.split(/[\\/]/).pop()!.replace(/\.verified\.[mc]?ts$/, "").replace(/[^A-Za-z0-9]/g, "_");
+      // `TSV_F<i>_` starts no other module's name, so it can select this one for --filter-symbol.
+      const module = `TSV_F${i}_${base}`;
+      const earlier = [...this.modules.values()];
+      this.modules.set(sf, module);
+      this.sf = sf;
+      this.module = module;
+      this.aliases = new Map();
+      this.libImports = new Map();
+      this.exportedNames = new Set();
+      const imports = ["TSV_Prelude", "TSV_Ints"].map((m) => `import opened ${m}`).concat(earlier.map((m) => `import ${m}`));
+      out.push(`module ${module} {\n${imports.join("\n")}\n${this.file().join("\n")}\n}`);
+    });
+    const types = [...this.intTypes].map(
+      ([name, [lo, hi]]) => `type ${name} = x: int | ${lo} <= x <= ${hi} witness ${lo}`,
+    );
+    const prelude = buildPrelude();
+    const body = [`module TSV_Ints {`, ...types, "}", "", ...out].join("\n");
+    const { clean, spans } = stripMarkers(body, this.nodes);
+    const offset = prelude.lines;
+    for (const s of spans) {
+      s.startLine += offset;
+      s.endLine += offset;
+    }
+    return {
+      dafny: prelude.text + clean + "\n",
+      filter: `TSV_F${this.files.length - 1}_`,
+      obligations: this.obligations,
+      spans,
+      preludeHints: prelude.hints,
+      preludeLines: prelude.lines,
+      typeNames: this.typeNames,
+      problems: this.problems,
+    };
+  }
+
+  /** `name`, as seen from the current file, of something declared in `module`. */
+  private q(module: string, name: string): string {
+    return module === this.module ? name : `${module}.${name}`;
+  }
+
+  /** The Dafny declarations of the current file. */
+  private file(): string[] {
     const chunks: string[] = [];
 
     // Pass 1: imports, type aliases, function signatures.
@@ -279,41 +355,28 @@ export class Translator {
         throw new Unsupported(st, `top-level \`${ts.SyntaxKind[st.kind]}\` is not in the verified subset`);
       });
     }
-    for (const fi of this.fns.values()) {
+    const mine = [...this.fns.values()].filter((fi) => fi.module === this.module);
+    for (const fi of mine) {
       if (this.exportedNames.has(fi.decl.name!.text)) fi.exported = true;
     }
     this.classifyFunctions();
-    this.rejectRecursion();
+    this.rejectRecursion(mine);
 
     // Pass 2: constants and function bodies.
+    let consts = 0;
     for (const st of this.sf.statements) {
       this.guard(() => {
-        if (ts.isVariableStatement(st)) chunks.push(this.topConst(st));
+        if (!ts.isVariableStatement(st)) return;
+        const c = this.topConst(st);
+        if (c) consts++;
+        chunks.push(c);
       });
     }
-    for (const fi of this.fns.values()) {
+    for (const fi of mine) {
       this.guard(() => chunks.push(this.functionDecl(fi)));
     }
-
-    const types = [...this.intTypes].map(
-      ([name, [lo, hi]]) => `type ${name} = x: int | ${lo} <= x <= ${hi} witness ${lo}`,
-    );
-    const prelude = buildPrelude();
-    const body = [...types, "", ...chunks].join("\n");
-    const { clean, spans } = stripMarkers(body, this.nodes);
-    const offset = prelude.lines;
-    for (const s of spans) {
-      s.startLine += offset;
-      s.endLine += offset;
-    }
-    return {
-      dafny: prelude.text + clean + "\n",
-      spans,
-      preludeHints: prelude.hints,
-      preludeLines: prelude.lines,
-      typeNames: this.typeNames,
-      problems: this.problems,
-    };
+    this.obligations = mine.length + consts;
+    return chunks;
   }
 
   private guard(f: () => unknown): void {
@@ -335,14 +398,27 @@ export class Translator {
   private collectImport(st: ts.ImportDeclaration): void {
     const from = (st.moduleSpecifier as ts.StringLiteral).text;
     const bindings = st.importClause?.namedBindings;
-    if (from !== LIB_MODULE) {
-      throw new Unsupported(st, `imports other than "${LIB_MODULE}" are not supported by the prototype`);
+    if (!bindings || !ts.isNamedImports(bindings) || st.importClause?.name) {
+      throw new Unsupported(st, `use named imports: import { ... } from "${from}"`);
     }
-    if (!bindings || !ts.isNamedImports(bindings)) {
-      throw new Unsupported(st, `use named imports: import { requires, ... } from "${LIB_MODULE}"`);
+    if (from === LIB_MODULE) {
+      for (const el of bindings.elements) {
+        this.libImports.set(el.name.text, (el.propertyName ?? el.name).text);
+      }
+      return;
     }
+    const target = this.checker.getSymbolAtLocation(st.moduleSpecifier)?.valueDeclaration;
+    if (!target || !ts.isSourceFile(target) || !this.modules.has(target)) {
+      throw new Unsupported(st.moduleSpecifier, `verified code may only import from "${LIB_MODULE}" and other *.verified.ts files`);
+    }
+    // Types are looked up by name; functions and constants through their symbols.
     for (const el of bindings.elements) {
-      this.libImports.set(el.name.text, (el.propertyName ?? el.name).text);
+      let sym = this.checker.getSymbolAtLocation(el.name);
+      if (sym && sym.flags & ts.SymbolFlags.Alias) sym = this.checker.getAliasedSymbol(sym);
+      for (const d of sym?.declarations ?? []) {
+        const t = this.typeDecls.get(d);
+        if (t) this.aliases.set(el.name.text, t);
+      }
     }
   }
 
@@ -355,7 +431,11 @@ export class Translator {
     if (rec) this.records.set(st, rec);
     const name = dafnyName(st.name.text);
     this.aliases.set(st.name.text, name);
-    if (target.startsWith("TSV_Option<") || this.optionalAliases.has(target)) this.optionalAliases.add(name);
+    this.typeDecls.set(st, `${this.module}.${name}`);
+    if (target.startsWith("TSV_Option<") || this.optionalAliases.has(target)) {
+      this.optionalAliases.add(name);
+      this.optionalAliases.add(`${this.module}.${name}`);
+    }
     this.typeNames.set(name, `${st.name.text} (${this.typeNames.get(target) ?? target})`);
     // Dafny reports the expanded type, so name the aliases next to the range.
     if (target.startsWith("Int_")) this.nameInt(target, st.name.text);
@@ -378,7 +458,7 @@ export class Translator {
     }
     const tsName = st.name.text;
     const name = dafnyName(tsName);
-    const info: RecordInfo = { name, ctor: `Mk'${name}`, tsName, fields: [] };
+    const info: RecordInfo = { module: this.module, local: name, name: `${this.module}.${name}`, ctor: `Mk'${name}`, tsName, fields: [] };
     const fields: string[] = [];
     for (const m of members) {
       const f = this.recordField_(m, tsName);
@@ -389,8 +469,9 @@ export class Translator {
     if (info.fields.length === 0) throw new Unsupported(st, "a record needs at least one field");
     this.records.set(st, info);
     if (ts.isTypeAliasDeclaration(st)) this.records.set(st.type, info);
-    this.shapes.set(tsName, info);
+    this.shapes.set(info.name, info);
     this.aliases.set(tsName, name);
+    this.typeDecls.set(st, info.name);
     this.typeNames.set(name, tsName);
     return this.mark(st, `datatype ${name} = ${info.ctor}(${fields.join(", ")})`);
   }
@@ -441,7 +522,7 @@ export class Translator {
     if (!tag) {
       throw new Unsupported(node, "a union of records needs a tag: a field like `readonly kind: \"add\"` with a different string in each variant");
     }
-    const info: UnionInfo = { name, tsName, tag, variants: [] };
+    const info: UnionInfo = { module: this.module, local: name, name: `${this.module}.${name}`, tsName, tag, variants: [] };
     const ctors = members.map((m, i) => {
       const value = tagValue(m, tag)!;
       const suffix = /^[A-Za-z][A-Za-z0-9_]*$/.test(value) ? value : String(i);
@@ -458,8 +539,9 @@ export class Translator {
       this.variants.set(m, v);
       return params.length ? `${v.ctor}(${params.join(", ")})` : v.ctor;
     });
-    this.shapes.set(tsName, info);
+    this.shapes.set(info.name, info);
     this.aliases.set(tsName, name);
+    this.typeDecls.set(st, info.name);
     this.typeNames.set(name, tsName);
     return this.mark(st, `datatype ${name} = ${ctors.join(" | ")}`);
   }
@@ -510,13 +592,20 @@ export class Translator {
       return inner && `${inner}[]`;
     }
     const v = this.variantOf(t);
-    if (v) return v.union.tsName;
+    if (v) return v.union.name;
     const r = this.recordOf(t);
-    if (r) return r.tsName;
+    if (r) return r.name;
     if (t.flags & ts.TypeFlags.Object && !t.isIntersection() && t.getProperties().length > 0 && !t.getCallSignatures().length) {
       throw new Unsupported(at, `\`${this.checker.typeToString(t)}\` is not one of this file's record types: name it, \`type R = { readonly ... }\``);
     }
     return "";
+  }
+
+  /** A `recordShape` result as the user wrote it. */
+  private showShape(shape: string): string {
+    const base = shape.replace(/(\[\])+$/, "");
+    const info = this.shapes.get(base);
+    return info ? info.tsName + shape.slice(base.length) : shape;
   }
 
   private intType(node: ts.Node, lo: number, hi: number): string {
@@ -613,6 +702,7 @@ export class Translator {
     this.fns.set(decl, {
       decl,
       name: dafnyName(decl.name.text),
+      module: this.module,
       mode: "function",
       isVoid,
       returnType: isVoid ? undefined : this.checker.getTypeFromTypeNode(decl.type),
@@ -648,7 +738,7 @@ export class Translator {
    * terminates, but not that it fits in the JS call stack, so a valid input
    * can still throw `RangeError: Maximum call stack size exceeded`.
    */
-  private rejectRecursion(): void {
+  private rejectRecursion(mine: FnInfo[]): void {
     const reaches = (from: FnInfo, to: FnInfo): boolean => {
       const seen = new Set<FnInfo>();
       const stack = [from];
@@ -660,7 +750,7 @@ export class Translator {
       }
       return false;
     };
-    for (const fi of this.fns.values()) {
+    for (const fi of mine) {
       const visit = (n: ts.Node) => {
         if (ts.isCallExpression(n)) {
           const callee = this.userFunction(n.expression);
@@ -707,7 +797,7 @@ export class Translator {
 
   private userFunction(callee: ts.Expression): FnInfo | undefined {
     if (!ts.isIdentifier(callee)) return undefined;
-    const decl = this.checker.getSymbolAtLocation(callee)?.valueDeclaration;
+    const decl = this.symbolOf(callee)?.valueDeclaration;
     return decl ? this.fns.get(decl) : undefined;
   }
 
@@ -742,7 +832,7 @@ export class Translator {
     // callers; verified code never calls it, so it has no Dafny counterpart.
     const decls = st.declarationList.declarations;
     if (decls.every((d) => d.initializer && this.libCall(d.initializer) === "intRange")) return "";
-    const dummy: FnInfo = { decl: undefined!, name: "", mode: "function", isVoid: false, returnType: undefined, exported: false };
+    const dummy: FnInfo = { decl: undefined!, name: "", module: this.module, mode: "function", isVoid: false, returnType: undefined, exported: false };
     const c: Ctx = { spec: false, rename: new Map(), allowMethodCall: false, fn: dummy };
     return st.declarationList.declarations
       .map((d) => {
@@ -750,6 +840,7 @@ export class Translator {
         const t = d.type ? this.type(d.type) : this.inferredType(d.initializer, d);
         if (!t) throw new Unsupported(d, "top-level constants must be integers or booleans");
         const init = this.coerce(this.expr(d.initializer, c), d.initializer, this.declaredTypeOf(d));
+        this.consts.set(d, this.module);
         return this.mark(d, `const ${dafnyName(d.name.text)}: ${t} := ${init}`);
       })
       .join("\n");
@@ -953,7 +1044,8 @@ export class Translator {
     if (ts.isObjectLiteralExpression(init)) throw new Unsupported(init, "give the record a type: `const r: R = { ... }`");
     const shape = this.recordShape(t, init);
     if (shape && !shape.endsWith("[]")) {
-      const name = this.aliases.get(shape)!;
+      const info = this.shapes.get(shape)!;
+      const name = this.q(info.module, info.local);
       return this.isOptional(t) ? `TSV_Option<${name}>` : name;
     }
     throw new Unsupported(at, `type \`${this.checker.typeToString(t)}\` is not in the verified subset`);
@@ -1178,7 +1270,7 @@ export class Translator {
     const literal = this.isUndefinedLiteral(src) || ts.isObjectLiteralExpression(src) || ts.isArrayLiteralExpression(src);
     const got = literal ? want : this.recordShape(s, src);
     if (want !== got) {
-      throw new Unsupported(src, `a \`${got || this.checker.typeToString(s)}\` can't be used as a \`${want || this.checker.typeToString(target)}\`: build a new value of that type`);
+      throw new Unsupported(src, `a \`${this.showShape(got) || this.checker.typeToString(s)}\` can't be used as a \`${this.showShape(want) || this.checker.typeToString(target)}\`: build a new value of that type`);
     }
     const elem = (t: ts.Type) =>
       this.checker.isArrayType(t) ? this.checker.getTypeArguments(t as ts.TypeReference)[0] : undefined;
@@ -1316,7 +1408,7 @@ export class Translator {
       if (ts.isSpreadAssignment(p)) {
         if (i !== 0) throw new Unsupported(p, "a spread must come first: `{ ...r, field: value }`");
         const got = this.recordShape(this.typeOf(p.expression), p.expression);
-        if (got !== rec.tsName || this.isOptional(this.typeOf(p.expression))) {
+        if (got !== rec.name || this.isOptional(this.typeOf(p.expression))) {
           throw new Unsupported(p.expression, `only a \`${rec.tsName}\` can be spread into a \`${rec.tsName}\``);
         }
         base = this.expr(p.expression, c);
@@ -1337,7 +1429,7 @@ export class Translator {
     }
     const missing = rec.fields.filter((f) => !set.has(f.dafny));
     if (missing.length) throw new Unsupported(e, `missing field \`${missing[0]!.ts}\``);
-    return `${rec.ctor}(${rec.fields.map((f) => set.get(f.dafny)).join(", ")})`;
+    return `${this.q(rec.module, rec.ctor)}(${rec.fields.map((f) => set.get(f.dafny)).join(", ")})`;
   }
 
   /** `{ kind: "add", item }` picks the variant by its tag; `{ ...a, item }` copies a narrowed one. */
@@ -1385,8 +1477,9 @@ export class Translator {
     }
     const missing = variant.fields.filter((f) => !set.has(f.dafny));
     if (missing.length) throw new Unsupported(e, `missing field \`${missing[0]!.ts}\``);
-    if (variant.fields.length === 0) return variant.ctor;
-    return `${variant.ctor}(${variant.fields.map((f) => set.get(f.dafny)).join(", ")})`;
+    const ctor = this.q(u.module, variant.ctor);
+    if (variant.fields.length === 0) return ctor;
+    return `${ctor}(${variant.fields.map((f) => set.get(f.dafny)).join(", ")})`;
   }
 
   /** `a.kind === "add"` as a Dafny constructor test, if that is what `acc === lit` is. */
@@ -1415,10 +1508,11 @@ export class Translator {
 
   /** The variable an identifier names; in `{ x }`, that is the variable `x`, not the field. */
   private symbolOf(e: ts.Identifier): ts.Symbol | undefined {
-    if (ts.isShorthandPropertyAssignment(e.parent) && e.parent.name === e) {
-      return this.checker.getShorthandAssignmentValueSymbol(e.parent);
-    }
-    return this.checker.getSymbolAtLocation(e);
+    const sym = ts.isShorthandPropertyAssignment(e.parent) && e.parent.name === e
+      ? this.checker.getShorthandAssignmentValueSymbol(e.parent)
+      : this.checker.getSymbolAtLocation(e);
+    // An imported name: the declaration in the file it comes from.
+    return sym && sym.flags & ts.SymbolFlags.Alias ? this.checker.getAliasedSymbol(sym) : sym;
   }
 
   /** The Dafny name of a variable, without unwrapping \`T | undefined\`. */
@@ -1430,7 +1524,11 @@ export class Translator {
       throw new Unsupported(e, `\`${e.text}\` is not in the verified subset`);
     }
     if (decl.getSourceFile() !== this.sf) {
-      throw new Unsupported(e, "names from other modules are not supported by the prototype");
+      const module = this.consts.get(decl);
+      if (!module || !ts.isIdentifier(decl.name)) {
+        throw new Unsupported(e, `\`${e.text}\` is not a verified constant or function`);
+      }
+      return this.q(module, dafnyName(decl.name.text));
     }
     return dafnyName(e.text);
   }
@@ -1543,7 +1641,7 @@ export class Translator {
         }
       }
       const params = fi.decl.parameters.map((p) => (p.type ? this.checker.getTypeFromTypeNode(p.type) : undefined));
-      return `${fi.name}(${e.arguments.map((a, i) => this.coerce(this.expr(a, inner), a, params[i])).join(", ")})`;
+      return `${this.q(fi.module, fi.name)}(${e.arguments.map((a, i) => this.coerce(this.expr(a, inner), a, params[i])).join(", ")})`;
     }
 
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Math") {

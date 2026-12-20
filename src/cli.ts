@@ -57,8 +57,8 @@ try {
   const plural = (k: number, word: string) => `${k} ${word}${k === 1 ? "" : "s"}`;
   console.log(
     n
-      ? `${plural(n, "error")} in ${plural(files.length, "verified file")}`
-      : `${plural(files.length, "file")} proved free of runtime errors`,
+      ? `${plural(n, "error")} in ${plural(result.proved.length, "verified file")}`
+      : `${plural(result.proved.length, "file")} proved free of runtime errors`,
   );
   process.exit(n ? 1 : 0);
 } catch (e) {

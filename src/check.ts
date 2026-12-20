@@ -3,12 +3,10 @@
 
 import { relative, resolve } from "node:path";
 import ts from "typescript";
+import { isVerifiedPath } from "./paths.ts";
 import { type Diagnostic, verifyFile } from "./verify.ts";
 
-/** Verified files are named `*.verified.ts` (or `.mts` / `.cts`), so linters can tell them apart by glob. */
-export function isVerifiedPath(path: string): boolean {
-  return /\.verified\.[mc]?ts$/.test(path);
-}
+export { isVerifiedPath } from "./paths.ts";
 
 /** The project's `*.verified.ts` files, from the tsconfig.json found from `dir` upward. */
 export function projectVerifiedFiles(dir: string = process.cwd()): string[] {
@@ -25,8 +23,15 @@ export function projectVerifiedFiles(dir: string = process.cwd()): string[] {
 export interface CheckResult {
   diagnostics: Diagnostic[];
   dafnyFiles: string[];
+  /** Every file proved: those asked for, and the verified files they import. */
+  proved: string[];
 }
 
+/**
+ * Proves each file, and every verified file they import: a file's proof
+ * assumes its imports, so they are proved in the same run. An error in an
+ * imported file is reported once.
+ */
 export function proveFiles(paths: string[], opts: { timeLimit?: number } = {}): CheckResult {
   const wrong = paths.filter((p) => !isVerifiedPath(p));
   if (wrong.length) {
@@ -36,10 +41,23 @@ export function proveFiles(paths: string[], opts: { timeLimit?: number } = {}): 
   }
   const diagnostics: Diagnostic[] = [];
   const dafnyFiles: string[] = [];
-  for (const file of paths) {
+  const queue = [...paths];
+  const done = new Set<string>();
+  const seen = new Set<string>();
+  const proved: string[] = [];
+  for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
+    if (done.has(resolve(file))) continue;
+    done.add(resolve(file));
+    proved.push(file);
     const r = verifyFile(file, opts);
-    diagnostics.push(...r.diagnostics);
+    for (const d of r.diagnostics) {
+      const key = `${resolve(d.file)}:${d.line}:${d.col}:${d.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      diagnostics.push(d);
+    }
     if (r.dafnyFile) dafnyFiles.push(r.dafnyFile);
+    queue.push(...r.deps);
   }
-  return { diagnostics, dafnyFiles };
+  return { diagnostics, dafnyFiles, proved };
 }

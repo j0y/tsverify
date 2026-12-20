@@ -55,9 +55,23 @@ function golden(file: string, got: Found[]): void {
 
 // ---- the prover -----------------------------------------------------------
 
-for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
+for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts", "examples/shop.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
   test(`prove ${file}`, () => golden(file, verifyFile(file).diagnostics));
 }
+
+test("proving a file proves the verified files it imports", () => {
+  const r = proveFiles(["examples/shop.verified.ts"]);
+  assert.deepEqual(r.diagnostics, []);
+  assert.deepEqual(r.proved, ["examples/shop.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts"]);
+});
+
+test("verified files may not import each other in a cycle", () => {
+  const got = verifyFile("examples/cycle-a.verified.ts").diagnostics;
+  assert.deepEqual(
+    got.map((d) => [d.file, d.line, d.message]),
+    [["examples/cycle-b.verified.ts", 3, "verified files may not import each other in a cycle"]],
+  );
+});
 
 test("tsc rejects unchecked Ints", () => {
   const file = "examples/tsc-errors/unchecked.ts";

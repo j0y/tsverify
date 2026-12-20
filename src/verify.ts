@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import ts from "typescript";
+import { isVerifiedPath } from "./paths.ts";
 import { nodeAt, Translator, type Translation } from "./translate.ts";
 
 export interface Diagnostic {
@@ -17,6 +18,8 @@ export interface Result {
   diagnostics: Diagnostic[];
   /** Path of the generated Dafny file, if verification got that far. */
   dafnyFile?: string;
+  /** The verified files it imports, directly or not: its proof assumes they are proved too. */
+  deps: string[];
 }
 
 export const COMPILER_OPTIONS: ts.CompilerOptions = {
@@ -35,21 +38,31 @@ export function verifyFile(path: string, opts: { timeLimit?: number } = {}): Res
   const program = ts.createProgram([file], COMPILER_OPTIONS);
   const sf = program.getSourceFile(file);
   if (!sf) throw new Error(`cannot read ${file}`);
+  const checker = program.getTypeChecker();
 
-  const at = (node: ts.Node) => sf.getLineAndCharacterOfPosition(node.getStart(sf));
+  const name = (f: ts.SourceFile) => (f === sf ? path : relative(process.cwd(), f.fileName));
   const diag = (node: ts.Node, message: string, source: Diagnostic["source"]): Diagnostic => {
-    const p = at(node);
-    return { file: path, line: p.line + 1, col: p.character + 1, message, source };
+    const f = node.getSourceFile();
+    const p = f.getLineAndCharacterOfPosition(node.getStart(f));
+    return { file: name(f), line: p.line + 1, col: p.character + 1, message, source };
   };
 
-  // 1. It must be valid TypeScript first.
-  const tsDiags = ts.getPreEmitDiagnostics(program, sf);
+  // The verified files this one imports, each after its own imports.
+  const { order, cycle } = verifiedImports(sf, checker);
+  if (cycle) {
+    return { diagnostics: [diag(cycle, "verified files may not import each other in a cycle", "subset")], deps: [] };
+  }
+  const deps = order.filter((f) => f !== sf).map(name);
+
+  // 1. They must be valid TypeScript first.
+  const tsDiags = order.flatMap((f) => ts.getPreEmitDiagnostics(program, f));
   if (tsDiags.length) {
     return {
+      deps,
       diagnostics: tsDiags.map((d) => {
         const p = d.file && d.start !== undefined ? d.file.getLineAndCharacterOfPosition(d.start) : { line: 0, character: 0 };
         return {
-          file: path,
+          file: d.file ? name(d.file) : path,
           line: p.line + 1,
           col: p.character + 1,
           message: ts.flattenDiagnosticMessageText(d.messageText, "\n"),
@@ -59,23 +72,59 @@ export function verifyFile(path: string, opts: { timeLimit?: number } = {}): Res
     };
   }
 
-  // 2. It must stay inside the verified subset.
-  const tr = new Translator(sf, program.getTypeChecker()).run();
+  // 2. They must stay inside the verified subset.
+  const tr = new Translator(order, checker).run();
   if (tr.problems.length) {
-    return { diagnostics: tr.problems.map((p) => diag(p.node, p.message, "subset")) };
+    return { deps, diagnostics: tr.problems.map((p) => diag(p.node, p.message, "subset")) };
   }
 
-  // 3. Dafny must prove it.
+  // 3. Dafny must prove this file. Its imports are proved as files of their
+  // own (`proveFiles` adds them), so here they are only assumed.
   const dir = mkdtempSync(join(tmpdir(), "tsverify-"));
   const dafnyFile = join(dir, "out.dfy");
   writeFileSync(dafnyFile, tr.dafny);
-  const run = runDafny(["verify", "--verification-time-limit", String(opts.timeLimit ?? 20), dafnyFile]);
+  const run = runDafny([
+    "verify",
+    "--verification-time-limit", String(opts.timeLimit ?? 20),
+    `--filter-symbol=${tr.filter}`,
+    dafnyFile,
+  ]);
   const output = run.stdout + run.stderr;
   const diagnostics = parseDafny(output, tr, diag);
   if (run.status !== 0 && diagnostics.length === 0) {
     throw new Error(`dafny failed without reporting a location:\n${output}`);
   }
-  return { diagnostics, dafnyFile };
+  // A filter that selects nothing would "prove" every file: never accept that.
+  const verified = Number(/finished with (\d+) verified/.exec(output)?.[1] ?? "0");
+  if (tr.obligations > 0 && verified === 0 && diagnostics.length === 0) {
+    throw new Error(`dafny verified nothing in ${path}, which has functions or constants:\n${output}`);
+  }
+  return { diagnostics, dafnyFile, deps };
+}
+
+/**
+ * `sf` and the `*.verified.ts` files it imports, directly or not, each after
+ * the files it imports; or the import that closes a cycle.
+ */
+function verifiedImports(sf: ts.SourceFile, checker: ts.TypeChecker): { order: ts.SourceFile[]; cycle?: ts.Node } {
+  const order: ts.SourceFile[] = [];
+  const state = new Map<ts.SourceFile, "visiting" | "done">();
+  let cycle: ts.Node | undefined;
+  const visit = (f: ts.SourceFile): void => {
+    state.set(f, "visiting");
+    for (const st of f.statements) {
+      if (!ts.isImportDeclaration(st)) continue;
+      const target = checker.getSymbolAtLocation(st.moduleSpecifier)?.valueDeclaration;
+      if (!target || !ts.isSourceFile(target) || !isVerifiedPath(target.fileName)) continue;
+      const s = state.get(target);
+      if (s === "visiting") cycle ??= st;
+      else if (!s) visit(target);
+    }
+    state.set(f, "done");
+    order.push(f);
+  };
+  visit(sf);
+  return cycle ? { order, cycle } : { order };
 }
 
 /** The Dafny version tsverify is tested against, fetched through mise when no `dafny` is installed. */

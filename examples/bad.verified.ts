@@ -1,6 +1,7 @@
 // Deliberate bugs. Each one is marked with an `expect:` comment holding part of
 // the error the verifier must report on that line; no other line may get one.
 import { type Int, type Nat, type SafeInt, ensures, requires } from "tsverify";
+import { addOne, type Item } from "./records.verified.ts";
 
 export type Percent = Int<0, 100>;
 export type Cents = Int<-10_000_000_000, 10_000_000_000>;
@@ -88,4 +89,11 @@ export type Shape =
 export function grow(s: Shape): Shape {
   if (s.kind !== "square") return s;
   return { kind: "square", side: (s.side + 1) as Int<1, 100> }; // expect: outside Int<1, 100>
+}
+
+/** `addOne` promises the same `id`, not a bigger one. */
+export function nextId(item: Item): Nat {
+  ensures((r: Nat) => r === item.id + 1);
+  const more = addOne(item);
+  return more.id; // expect: postcondition
 }
