@@ -195,6 +195,9 @@ function explain(
   if (/postcondition/.test(m)) return `postcondition (ensures) may not hold${see}`;
   if (/assertion might not hold/.test(m)) {
     if (ts.isThrowStatement(node)) return "this `throw` may be reachable; prove it can't happen (e.g. with requires)";
+    if (ts.isBlock(node) && ts.isFunctionDeclaration(node.parent)) {
+      return "the function may end without returning a value";
+    }
     return "assertion may not hold";
   }
   if (/loop invariant/.test(m) || /invariant/.test(m)) return m.replace("could not be proved", "may not hold");

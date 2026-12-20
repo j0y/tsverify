@@ -1,0 +1,68 @@
+// Tagged unions: inline variants told apart by a string tag. A `switch` on
+// the tag, or `a.kind === "..."`, narrows to one variant; its fields can only
+// be read after that. This is the shape of a React `useReducer` reducer.
+import { type Int, type Nat, ensures } from "tsverify";
+
+export type Count = Int<0, 99>;
+
+export type Counter = { readonly count: Count; readonly step: Int<1, 10>; readonly frozen: boolean };
+
+export type Action =
+  | { readonly kind: "inc" }
+  | { readonly kind: "dec" }
+  | { readonly kind: "setStep"; readonly step: Int<1, 10> }
+  | { readonly kind: "set"; readonly to: Nat }
+  | { readonly kind: "freeze" };
+
+export const START: Counter = { count: 0 as Count, step: 1 as Int<1, 10>, frozen: false };
+
+/** Total over every action: a frozen counter ignores them all, counts saturate at 0 and 99. */
+export function reduce(state: Counter, action: Action): Counter {
+  ensures((r: Counter) => r.step >= 1);
+  if (state.frozen) return state;
+  switch (action.kind) {
+    case "inc":
+      return { ...state, count: Math.min(state.count + state.step, 99) as Count };
+    case "dec":
+      return { ...state, count: Math.max(state.count - state.step, 0) as Count };
+    case "setStep":
+      return { ...state, step: action.step };
+    case "set": {
+      if (action.to > 99) return state; // out of range: no change
+      return { ...state, count: action.to as Count };
+    }
+    case "freeze":
+      return { ...state, frozen: true };
+  }
+}
+
+/** The tag can be compared directly, too. */
+export function isEdit(action: Action): boolean {
+  return action.kind === "set" || action.kind === "setStep";
+}
+
+/** Grouped cases share a body; `default` takes the rest. */
+export function weight(action: Action): Int<0, 2> {
+  switch (action.kind) {
+    case "inc":
+    case "dec":
+      return 1 as Int<0, 2>;
+    case "set":
+      return 2 as Int<0, 2>;
+    default:
+      return 0 as Int<0, 2>;
+  }
+}
+
+/** Building actions: the tag picks the variant. */
+export function setTo(n: Nat): Action {
+  if (n === 0) return { kind: "dec" };
+  return { kind: "set", to: n };
+}
+
+/** A copy of a narrowed variant keeps its variant. */
+export function biggerStep(action: Action): Action {
+  if (action.kind !== "setStep") return action;
+  if (action.step === 10) return action;
+  return { ...action, step: (action.step + 1) as Int<1, 10> };
+}

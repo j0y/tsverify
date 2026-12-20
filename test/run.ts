@@ -22,6 +22,7 @@ import {
   splitEvenly,
   total,
 } from "../examples/ok.verified.ts";
+import { type Action, biggerStep, isEdit, reduce, setTo, START, weight } from "../examples/unions.verified.ts";
 import { addOne, type Cart, cartTotal, discount, EMPTY_CART, type Item, makeItem, type Qty, withCoupon } from "../examples/records.verified.ts";
 
 interface Found {
@@ -54,7 +55,7 @@ function golden(file: string, got: Found[]): void {
 
 // ---- the prover -----------------------------------------------------------
 
-for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
+for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
   test(`prove ${file}`, () => golden(file, verifyFile(file).diagnostics));
 }
 
@@ -141,6 +142,27 @@ test("verified records run as plain objects", () => {
   assert.equal(discount(EMPTY_CART), 0);
   assert.equal(withCoupon({ ...cart, locked: true }, 50 as Int<0, 100>).coupon, undefined);
   assert.equal(cartTotal({ ...cart, items: new Array<Item>(11).fill(item) }), undefined);
+});
+
+test("a verified reducer runs as plain TypeScript", () => {
+  const actions: Action[] = [
+    { kind: "inc" },
+    { kind: "setStep", step: 10 as Int<1, 10> },
+    { kind: "inc" },
+    { kind: "dec" },
+    { kind: "set", to: 500 as Nat }, // out of range: ignored
+    { kind: "inc" },
+    { kind: "freeze" },
+    { kind: "inc" }, // frozen: ignored
+  ];
+  const end = actions.reduce(reduce, START);
+  assert.deepEqual(end, { count: 11, step: 10, frozen: true });
+  assert.equal(reduce(end, { kind: "dec" }), end); // the same object, so React skips a render
+  assert.deepEqual(reduce(START, { kind: "set", to: 99 as Nat }).count, 99);
+  assert.deepEqual([isEdit({ kind: "inc" }), isEdit({ kind: "set", to: 1 as Nat })], [false, true]);
+  assert.deepEqual([weight({ kind: "dec" }), weight({ kind: "set", to: 1 as Nat }), weight({ kind: "freeze" })], [1, 2, 0]);
+  assert.deepEqual([setTo(0 as Nat), setTo(5 as Nat)], [{ kind: "dec" }, { kind: "set", to: 5 }]);
+  assert.deepEqual(biggerStep({ kind: "setStep", step: 3 as Int<1, 10> }), { kind: "setStep", step: 4 });
 });
 
 test("from and is never throw", () => {

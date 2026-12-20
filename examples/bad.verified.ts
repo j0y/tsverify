@@ -79,3 +79,13 @@ export function book(s: Slot): Slot {
   ensures((r: Slot) => r.hour === s.hour + 1);
   return { hour: s.hour, booked: true }; // expect: postcondition
 }
+
+export type Shape =
+  | { readonly kind: "square"; readonly side: Int<1, 100> }
+  | { readonly kind: "rect"; readonly w: Int<1, 100>; readonly h: Int<1, 100> }
+  | { readonly kind: "dot" };
+
+export function grow(s: Shape): Shape {
+  if (s.kind !== "square") return s;
+  return { kind: "square", side: (s.side + 1) as Int<1, 100> }; // expect: outside Int<1, 100>
+}

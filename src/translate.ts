@@ -3,7 +3,8 @@
 //
 // Soundness rests on this file: each construct is translated only if the
 // Dafny model matches JS semantics exactly for the values the subset allows
-// (integers within ±(2^53 − 1), booleans, readonly arrays, readonly records).
+// (integers within ±(2^53 − 1), booleans, readonly arrays, readonly records,
+// tagged unions of readonly records).
 
 import ts from "typescript";
 
@@ -198,7 +199,30 @@ interface RecordInfo {
   /** Dafny constructor name; `'` keeps it apart from every user name. */
   ctor: string;
   tsName: string;
-  fields: { ts: string; dafny: string; type: ts.Type }[];
+  fields: Field[];
+}
+
+interface Field {
+  ts: string;
+  dafny: string;
+  type: ts.Type;
+}
+
+/** `type U = | { readonly kind: "a"; ... } | { readonly kind: "b"; ... }`. */
+interface UnionInfo {
+  name: string;
+  tsName: string;
+  /** The field whose string literal tells the variants apart. */
+  tag: string;
+  variants: VariantInfo[];
+}
+
+interface VariantInfo {
+  union: UnionInfo;
+  tag: string;
+  /** Dafny constructor; its fields carry the same suffix, so variants never share one. */
+  ctor: string;
+  fields: Field[];
 }
 
 interface Ctx {
@@ -222,6 +246,10 @@ export class Translator {
   private exportedNames = new Set<string>();
   /** Record types by declaration: the alias or interface, and its type literal. */
   private records = new Map<ts.Node, RecordInfo>();
+  /** Variants by their type literal. */
+  private variants = new Map<ts.Node, VariantInfo>();
+  /** Records and unions by TS name, as `recordShape` reports them. */
+  private shapes = new Map<string, RecordInfo | UnionInfo>();
 
   private readonly sf: ts.SourceFile;
   private readonly checker: ts.TypeChecker;
@@ -321,6 +349,7 @@ export class Translator {
   private typeAlias(st: ts.TypeAliasDeclaration): string {
     if (st.typeParameters) throw new Unsupported(st, "generic type aliases are not supported");
     if (ts.isTypeLiteralNode(st.type)) return this.recordDecl(st, st.type.members);
+    if (ts.isUnionTypeNode(st.type) && st.type.types.some((t) => ts.isTypeLiteralNode(t))) return this.unionDecl(st, st.type);
     const target = this.type(st.type);
     const rec = this.recordOf(this.checker.getTypeFromTypeNode(st.type));
     if (rec) this.records.set(st, rec);
@@ -352,28 +381,104 @@ export class Translator {
     const info: RecordInfo = { name, ctor: `Mk'${name}`, tsName, fields: [] };
     const fields: string[] = [];
     for (const m of members) {
-      if (!ts.isPropertySignature(m) || !ts.isIdentifier(m.name) || !m.type) {
-        throw new Unsupported(m, "records may only have fields: `readonly name: Type`");
-      }
-      if (!m.modifiers?.some((x) => x.kind === ts.SyntaxKind.ReadonlyKeyword)) {
-        throw new Unsupported(m, "record fields must be `readonly`");
-      }
-      if (m.questionToken) throw new Unsupported(m, "optional fields (`?:`) are not supported: use `readonly name: T | undefined`");
-      const self = (n: ts.Node): boolean =>
-        (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && n.typeName.text === tsName) || !!ts.forEachChild(n, self);
-      if (self(m.type)) {
-        throw new Unsupported(m.type, "recursive records are not in the subset: an unverified caller could pass a cycle");
-      }
-      const field = dafnyName(m.name.text);
-      fields.push(`${field}: ${this.type(m.type)}`);
-      info.fields.push({ ts: m.name.text, dafny: field, type: this.checker.getTypeFromTypeNode(m.type) });
+      const f = this.recordField_(m, tsName);
+      const field = dafnyName(f.name.text);
+      fields.push(`${field}: ${this.type(f.type)}`);
+      info.fields.push({ ts: f.name.text, dafny: field, type: this.checker.getTypeFromTypeNode(f.type) });
     }
     if (info.fields.length === 0) throw new Unsupported(st, "a record needs at least one field");
     this.records.set(st, info);
     if (ts.isTypeAliasDeclaration(st)) this.records.set(st.type, info);
+    this.shapes.set(tsName, info);
     this.aliases.set(tsName, name);
     this.typeNames.set(name, tsName);
     return this.mark(st, `datatype ${name} = ${info.ctor}(${fields.join(", ")})`);
+  }
+
+  /** Checks one field declaration of the record or union `owner`. */
+  private recordField_(m: ts.TypeElement, owner: string): { name: ts.Identifier; type: ts.TypeNode } {
+    if (!ts.isPropertySignature(m) || !ts.isIdentifier(m.name) || !m.type) {
+      throw new Unsupported(m, "records may only have fields: `readonly name: Type`");
+    }
+    if (!m.modifiers?.some((x) => x.kind === ts.SyntaxKind.ReadonlyKeyword)) {
+      throw new Unsupported(m, "record fields must be `readonly`");
+    }
+    if (m.questionToken) throw new Unsupported(m, "optional fields (`?:`) are not supported: use `readonly name: T | undefined`");
+    const self = (n: ts.Node): boolean =>
+      (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && n.typeName.text === owner) || !!ts.forEachChild(n, self);
+    if (self(m.type)) {
+      throw new Unsupported(m.type, "recursive records are not in the subset: an unverified caller could pass a cycle");
+    }
+    return { name: m.name, type: m.type };
+  }
+
+  /**
+   * A tagged union becomes a Dafny datatype with one constructor per variant.
+   * The tag is the field every variant has with a different string literal
+   * type; it has no Dafny field, since the constructor says which it is.
+   */
+  private unionDecl(st: ts.TypeAliasDeclaration, node: ts.UnionTypeNode): string {
+    const tsName = st.name.text;
+    const name = dafnyName(tsName);
+    const members = node.types.map((m) => {
+      if (!ts.isTypeLiteralNode(m)) {
+        throw new Unsupported(m, "write a tagged union's variants inline: `| { readonly kind: \"a\"; ... }`");
+      }
+      return m;
+    });
+    const tagValue = (m: ts.TypeLiteralNode, field: string): string | undefined => {
+      for (const x of m.members) {
+        if (!ts.isPropertySignature(x) || !ts.isIdentifier(x.name) || x.name.text !== field) continue;
+        if (x.type && ts.isLiteralTypeNode(x.type) && ts.isStringLiteral(x.type.literal)) return x.type.literal.text;
+      }
+      return undefined;
+    };
+    const candidates = members[0]!.members.flatMap((x) => (ts.isPropertySignature(x) && ts.isIdentifier(x.name) ? [x.name.text] : []));
+    const tag = candidates.find((f) => {
+      const values = members.map((m) => tagValue(m, f));
+      return values.every((v) => v !== undefined) && new Set(values).size === values.length;
+    });
+    if (!tag) {
+      throw new Unsupported(node, "a union of records needs a tag: a field like `readonly kind: \"add\"` with a different string in each variant");
+    }
+    const info: UnionInfo = { name, tsName, tag, variants: [] };
+    const ctors = members.map((m, i) => {
+      const value = tagValue(m, tag)!;
+      const suffix = /^[A-Za-z][A-Za-z0-9_]*$/.test(value) ? value : String(i);
+      const v: VariantInfo = { union: info, tag: value, ctor: `${name}'${suffix}`, fields: [] };
+      const params: string[] = [];
+      for (const x of m.members) {
+        const f = this.recordField_(x, tsName);
+        if (f.name.text === tag) continue;
+        const field = `${dafnyName(f.name.text)}'${suffix}`;
+        params.push(`${field}: ${this.type(f.type)}`);
+        v.fields.push({ ts: f.name.text, dafny: field, type: this.checker.getTypeFromTypeNode(f.type) });
+      }
+      info.variants.push(v);
+      this.variants.set(m, v);
+      return params.length ? `${v.ctor}(${params.join(", ")})` : v.ctor;
+    });
+    this.shapes.set(tsName, info);
+    this.aliases.set(tsName, name);
+    this.typeNames.set(name, tsName);
+    return this.mark(st, `datatype ${name} = ${ctors.join(" | ")}`);
+  }
+
+  /** The variant a TS type is, if it is exactly one variant of one of this file's unions. */
+  private variantOf(t: ts.Type): VariantInfo | undefined {
+    for (const d of t.getSymbol()?.declarations ?? []) {
+      const v = this.variants.get(d);
+      if (v) return v;
+    }
+    return undefined;
+  }
+
+  /** The union a TS type is part of: the whole union, some of its variants, or one. */
+  private unionOf(t: ts.Type): UnionInfo | undefined {
+    const parts = t.isUnion() ? t.types.filter((x) => !(x.flags & ts.TypeFlags.Undefined)) : [t];
+    const vs = parts.map((x) => this.variantOf(x));
+    const u = vs[0]?.union;
+    return u && vs.every((v) => v?.union === u) ? u : undefined;
   }
 
   /** The record a TS type stands for, if it is one of this file's records. */
@@ -404,6 +509,8 @@ export class Translator {
       const inner = el ? this.recordShape(el, at) : "";
       return inner && `${inner}[]`;
     }
+    const v = this.variantOf(t);
+    if (v) return v.union.tsName;
     const r = this.recordOf(t);
     if (r) return r.tsName;
     if (t.flags & ts.TypeFlags.Object && !t.isIntersection() && t.getProperties().length > 0 && !t.getCallSignatures().length) {
@@ -706,7 +813,11 @@ export class Translator {
     const header = `method ${fi.name}(${params.join(", ")})${returns}`;
     // Falling off the end of a function returns `undefined`, as in JS.
     const init = this.isOptional(fi.returnType) ? `${RESULT} := TSV_None;\n` : "";
-    return this.mark(d.name!, header) + "\n" + clauses.join("\n") + "\n{\n" + init + this.stmts(body, exec) + "}\n";
+    // Falling off the end of any other function would return `undefined`
+    // where the type promises a value: prove it can't happen (TS accepts
+    // it after an exhaustive `switch`).
+    const end = ret && !init ? this.mark(d.body!, "assert false;") + "\n" : "";
+    return this.mark(d.name!, header) + "\n" + clauses.join("\n") + "\n{\n" + init + this.stmts(body, exec) + end + "}\n";
   }
 
   private oneArg(call: ts.CallExpression): ts.Expression {
@@ -794,6 +905,7 @@ export class Translator {
       return `while ${this.boolExpr(s.expression, c)}\n${clauses}{\n${this.stmts(body, c)}}`;
     }
     if (ts.isForStatement(s)) return this.forLoop(s, c);
+    if (ts.isSwitchStatement(s)) return this.switchStmt(s, c);
     if (ts.isReturnStatement(s)) {
       if (c.fn.isVoid) {
         if (s.expression) throw new Unsupported(s, "a void function cannot return a value");
@@ -919,6 +1031,61 @@ export class Translator {
     return { clauses: clauses.join(""), body: stmts };
   }
 
+  /**
+   * `switch (a.kind)` → an `if` chain of constructor tests. Each `case` must
+   * end in `break`, `return` or `throw` (empty cases share the next body), and
+   * `default` comes last. A trailing `break` leaves the switch, so it is
+   * dropped; any other `break` in a case is rejected, as it would mean
+   * something else once the switch is an `if`.
+   */
+  private switchStmt(s: ts.SwitchStatement, c: Ctx): string {
+    const d = s.expression;
+    const u = ts.isPropertyAccessExpression(d) ? this.unionOf(this.typeOf(d.expression)) : undefined;
+    if (!u || !ts.isPropertyAccessExpression(d) || d.name.text !== u.tag) {
+      throw new Unsupported(d, "`switch` is only supported on a tagged union's tag: `switch (a.kind)`");
+    }
+    const subject = d.expression;
+    const branches: string[] = [];
+    let tests: string[] = [];
+    let fallback: string | undefined;
+    const clauses = s.caseBlock.clauses;
+    clauses.forEach((cl, i) => {
+      if (ts.isDefaultClause(cl)) {
+        if (i !== clauses.length - 1) throw new Unsupported(cl, "`default` must be the last clause");
+        if (tests.length) throw new Unsupported(cl, "a `case` may not fall through into `default`");
+      } else {
+        const t = this.tagTest(ts.factory.createPropertyAccessExpression(subject, u.tag), cl.expression, c);
+        if (!t) throw new Unsupported(cl.expression, `\`case\` needs a string literal: one of the \`${u.tag}\` values`);
+        tests.push(this.mark(cl.expression, t));
+      }
+      let body = [...cl.statements];
+      if (body.length === 0) {
+        if (ts.isDefaultClause(cl)) fallback = "";
+        return; // shares the next case's body
+      }
+      if (body.length === 1 && ts.isBlock(body[0]!)) body = [...body[0].statements];
+      const last = body.at(-1);
+      if (last && ts.isBreakStatement(last) && !last.label) body.pop();
+      else if (!this.alwaysExits(body)) throw new Unsupported(cl, "end each `case` with `break`, `return` or `throw` (no fall-through)");
+      this.rejectSwitchBreaks(body);
+      const code = this.stmts(body, c);
+      if (ts.isDefaultClause(cl)) fallback = code;
+      else branches.push(`if ${tests.join(" || ")} {\n${code}}`);
+      tests = [];
+    });
+    if (fallback === undefined) return branches.join(" else ");
+    return branches.length ? `${branches.join(" else ")} else {\n${fallback}}` : `{\n${fallback}}`;
+  }
+
+  private rejectSwitchBreaks(stmts: readonly ts.Statement[]): void {
+    const visit = (n: ts.Node): void => {
+      if (ts.isIterationStatement(n, false) || ts.isSwitchStatement(n) || ts.isFunctionLike(n)) return;
+      if (ts.isBreakStatement(n)) throw new Unsupported(n, "`break` inside a `case` is only supported as its last statement");
+      ts.forEachChild(n, visit);
+    };
+    stmts.forEach(visit);
+  }
+
   /** `for (init; cond; incr) body` → `{ init; while cond { body; incr } }`. */
   private forLoop(s: ts.ForStatement, c: Ctx): string {
     let init = "";
@@ -986,15 +1153,19 @@ export class Translator {
 
   /** `r.f` on one of this file's records. */
   private recordField(e: ts.Expression): ts.PropertyAccessExpression | undefined {
-    return ts.isPropertyAccessExpression(e) && !this.checker.isArrayType(this.typeOf(e.expression)) &&
-      this.recordOf(this.typeOf(e.expression)) ? e : undefined;
+    if (!ts.isPropertyAccessExpression(e) || this.checker.isArrayType(this.typeOf(e.expression))) return undefined;
+    const t = this.typeOf(e.expression);
+    if (this.recordOf(t)) return e;
+    const v = this.variantOf(t);
+    return v && e.name.text !== v.union.tag ? e : undefined;
   }
 
   /** `r.f` as Dafny, without unwrapping a \`T | undefined\` field. */
   private rawField(e: ts.PropertyAccessExpression, c: Ctx): string {
-    const rec = this.recordOf(this.typeOf(e.expression))!;
-    const f = rec.fields.find((x) => x.ts === e.name.text);
-    if (!f) throw new Unsupported(e.name, `\`${rec.tsName}\` has no field \`${e.name.text}\``);
+    const t = this.typeOf(e.expression);
+    const owner = this.recordOf(t) ?? this.variantOf(t)!;
+    const f = owner.fields.find((x) => x.ts === e.name.text);
+    if (!f) throw new Unsupported(e.name, `no field \`${e.name.text}\` here`);
     return `(${this.expr(e.expression, { ...c, allowMethodCall: false })}).${f.dafny}`;
   }
 
@@ -1085,6 +1256,13 @@ export class Translator {
         }
         return raw;
       }
+      const u = this.unionOf(this.typeOf(e.expression));
+      if (u && e.name.text === u.tag) {
+        throw new Unsupported(e, `the tag \`${u.tag}\` can only be compared with a string (\`===\`, \`!==\`) or switched on`);
+      }
+      if (u) {
+        throw new Unsupported(e, `\`${e.name.text}\` is not on every variant of \`${u.tsName}\`: check \`.${u.tag}\` first`);
+      }
       throw new Unsupported(e, `\`${e.getText(this.sf)}\` is not in the verified subset`);
     }
     if (ts.isElementAccessExpression(e)) {
@@ -1129,7 +1307,9 @@ export class Translator {
     const ctx = this.checker.getContextualType(e);
     const shape = ctx ? this.recordShape(ctx, e) : "";
     if (!shape || shape.endsWith("[]")) throw new Unsupported(e, "give the record a type: `const r: R = { ... }`");
-    const rec = [...this.records.values()].find((r) => r.tsName === shape)!;
+    const target = this.shapes.get(shape)!;
+    if ("variants" in target) return this.variantLiteral(e, target, c);
+    const rec = target;
     let base: string | undefined;
     const set = new Map<string, string>();
     e.properties.forEach((p, i) => {
@@ -1158,6 +1338,66 @@ export class Translator {
     const missing = rec.fields.filter((f) => !set.has(f.dafny));
     if (missing.length) throw new Unsupported(e, `missing field \`${missing[0]!.ts}\``);
     return `${rec.ctor}(${rec.fields.map((f) => set.get(f.dafny)).join(", ")})`;
+  }
+
+  /** `{ kind: "add", item }` picks the variant by its tag; `{ ...a, item }` copies a narrowed one. */
+  private variantLiteral(e: ts.ObjectLiteralExpression, u: UnionInfo, c: Ctx): string {
+    let v: VariantInfo | undefined;
+    let base: string | undefined;
+    const rest: (ts.PropertyAssignment | ts.ShorthandPropertyAssignment)[] = [];
+    e.properties.forEach((p, i) => {
+      if (ts.isSpreadAssignment(p)) {
+        if (i !== 0) throw new Unsupported(p, "a spread must come first: `{ ...r, field: value }`");
+        const sv = this.variantOf(this.typeOf(p.expression));
+        if (!sv || sv.union !== u) {
+          throw new Unsupported(p.expression, `only a \`${u.tsName}\` known to be one variant can be spread here: check \`.${u.tag}\` first`);
+        }
+        v = sv;
+        base = this.expr(p.expression, c);
+        return;
+      }
+      if (!(ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) || !ts.isIdentifier(p.name)) {
+        throw new Unsupported(p, "record literals may only have `name: value`, `name` and a leading `...r`");
+      }
+      if (p.name.text !== u.tag) return void rest.push(p);
+      if (base !== undefined) throw new Unsupported(p, `a copy keeps its variant: build a new \`${u.tsName}\` to change \`${u.tag}\``);
+      const lit = ts.isPropertyAssignment(p) ? p.initializer : undefined;
+      if (!lit || !(ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit))) {
+        throw new Unsupported(p, `\`${u.tag}\` must be a string literal`);
+      }
+      v = u.variants.find((x) => x.tag === lit.text);
+      if (!v) throw new Unsupported(lit, `no variant of \`${u.tsName}\` has ${u.tag} "${lit.text}"`);
+    });
+    if (!v) throw new Unsupported(e, `missing \`${u.tag}\``);
+    const variant = v;
+    const set = new Map<string, string>();
+    for (const p of rest) {
+      const name = (p.name as ts.Identifier).text;
+      const f = variant.fields.find((x) => x.ts === name);
+      if (!f) throw new Unsupported(p, `the "${variant.tag}" variant of \`${u.tsName}\` has no field \`${name}\``);
+      if (set.has(f.dafny)) throw new Unsupported(p, `field \`${f.ts}\` is set twice`);
+      const val = ts.isPropertyAssignment(p) ? p.initializer : p.name;
+      set.set(f.dafny, this.mark(p, this.coerce(this.expr(val, c), val, f.type)));
+    }
+    if (base !== undefined) {
+      if (set.size === 0) return base;
+      return `(${base}).(${[...set].map(([k, x]) => `${k} := ${x}`).join(", ")})`;
+    }
+    const missing = variant.fields.filter((f) => !set.has(f.dafny));
+    if (missing.length) throw new Unsupported(e, `missing field \`${missing[0]!.ts}\``);
+    if (variant.fields.length === 0) return variant.ctor;
+    return `${variant.ctor}(${variant.fields.map((f) => set.get(f.dafny)).join(", ")})`;
+  }
+
+  /** `a.kind === "add"` as a Dafny constructor test, if that is what `acc === lit` is. */
+  private tagTest(acc: ts.Expression, lit: ts.Expression, c: Ctx): string | undefined {
+    if (!ts.isPropertyAccessExpression(acc) || !(ts.isStringLiteral(lit) || ts.isNoSubstitutionTemplateLiteral(lit))) return undefined;
+    const u = this.unionOf(this.typeOf(acc.expression));
+    if (!u || acc.name.text !== u.tag) return undefined;
+    if (acc.questionDotToken) throw new Unsupported(acc, "`?.` is not supported: check for `undefined` first");
+    const v = u.variants.find((x) => x.tag === lit.text);
+    if (!v) throw new Unsupported(lit, `no variant of \`${u.tsName}\` has ${u.tag} "${lit.text}"`);
+    return `(${this.expr(acc.expression, c)}).${v.ctor}?`;
   }
 
   private identifier(e: ts.Identifier, c: Ctx): string {
@@ -1229,6 +1469,8 @@ export class Translator {
       return `(if (${a}).TSV_Some? then (${a}).TSV_value else ${this.expr(e.right, c)})`;
     }
     if (op === K.EqualsEqualsEqualsToken || op === K.ExclamationEqualsEqualsToken) {
+      const test = this.tagTest(e.left, e.right, c) ?? this.tagTest(e.right, e.left, c);
+      if (test) return op === K.EqualsEqualsEqualsToken ? test : `!${test}`;
       const lt = this.typeOf(e.left);
       const rt = this.typeOf(e.right);
       const opt = (x: ts.Expression, t: ts.Type) =>

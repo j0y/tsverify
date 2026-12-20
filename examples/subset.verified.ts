@@ -100,3 +100,49 @@ export function untyped(): SafeInt {
 export function chained(p: Point | undefined): SafeInt | undefined {
   return p?.x; // expect: `?.` is not supported
 }
+
+export type Op =
+  | { readonly kind: "add"; readonly n: SafeInt }
+  | { readonly kind: "neg" };
+
+export type Named = Point | { readonly kind: "z" }; // expect: write a tagged union's variants inline
+
+export type Untagged =
+  | { readonly kind: "a"; readonly n: SafeInt } // expect: a union of records needs a tag
+  | { readonly kind: "a"; readonly m: SafeInt };
+
+export function onInt(n: SafeInt): SafeInt {
+  switch (n) { // expect: `switch` is only supported on a tagged union's tag
+    default:
+      return n;
+  }
+}
+
+export function fallThrough(op: Op): SafeInt {
+  let r = 0 as SafeInt;
+  switch (op.kind) {
+    case "add": // expect: end each `case` with `break`, `return` or `throw`
+      r = op.n;
+    case "neg":
+      r = 0 as SafeInt;
+  }
+  return r;
+}
+
+export function earlyBreak(op: Op, x: boolean): SafeInt {
+  switch (op.kind) {
+    case "add":
+      if (x) break; // expect: `break` inside a `case` is only supported as its last statement
+      return op.n;
+  }
+  return 0 as SafeInt;
+}
+
+export function copyAny(op: Op): Op {
+  return { ...op }; // expect: known to be one variant
+}
+
+export function retag(op: Op): Op {
+  if (op.kind !== "add") return op;
+  return { ...op, kind: "neg" }; // expect: a copy keeps its variant
+}

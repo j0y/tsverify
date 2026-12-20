@@ -116,9 +116,9 @@ overflow-eliminated mode.
 
 ## The subset
 Types: `Int<Lo, Hi>` with any safe-integer bounds (plus `SafeInt` and
-`Nat`), `boolean`, `readonly T[]`, readonly records, and `T | undefined` of
-those (no other unions, no `null`). Statements: `const`/`let`, assignment, `+=` etc., `++`,
-`if`, `while`, `for`, `break`, `return` (also bare `return;` and falling off
+`Nat`), `boolean`, `readonly T[]`, readonly records, tagged unions of
+records, and `T | undefined` of those (no other unions, no `null`). Statements: `const`/`let`, assignment, `+=` etc., `++`,
+`if`, `switch` on a union's tag, `while`, `for`, `break`, `return` (also bare `return;` and falling off
 the end in a `T | undefined` function, as in JS), `throw`. Expressions:
 integer and array literals (no spreads or holes), `undefined`, arithmetic,
 comparisons, `=== undefined`, `??`, `as Int<…>`, record literals and
@@ -145,6 +145,32 @@ pass a cycle and a loop walking it would never end. TypeScript lets a record
 with extra fields, or another record of the same shape, stand in for a
 record; verified code may not, and must build a new value of the right type.
 
+Tagged unions list their variants inline; the tag is the field each variant
+gives a different string (any name, usually `kind` or `type`):
+
+```ts
+export type Action =
+  | { readonly kind: "inc" }
+  | { readonly kind: "setStep"; readonly step: Int<1, 10> }
+  | { readonly kind: "set"; readonly to: Nat };
+
+export function reduce(state: Counter, action: Action): Counter {
+  switch (action.kind) {
+    case "inc": return { ...state, count: Math.min(state.count + state.step, 99) as Count };
+    case "setStep": return { ...state, step: action.step };
+    case "set": return action.to > 99 ? state : { ...state, count: action.to as Count };
+  }
+}
+```
+
+The tag is only compared with a string (`a.kind === "set"`) or switched on;
+a variant's other fields are read once TypeScript has narrowed to it, and the
+proof checks that narrowing again. `{ kind: "set", to }` builds a variant;
+`{ ...a, to }` copies a narrowed one and may not change its tag. Each `case`
+ends in `break`, `return` or `throw` (empty cases share the next body), and
+`default` comes last. Variants written as named types (`type A = Inc | Set`)
+are not supported yet.
+
 No recursion, direct or mutual: Dafny can prove that recursion terminates,
 but not that it fits in the JS call stack, so a valid input could still
 throw `RangeError: Maximum call stack size exceeded`. Use a loop.
@@ -154,8 +180,7 @@ throw `RangeError: Maximum call stack size exceeded`. Use a loop.
 narrowing inside a `forall` arrow for a `let` variable that the loop
 reassigns; write `x ?? 0` there instead.
 
-Planned, in order: tagged unions (`{ kind: "add"; … } | { kind: "clear" }`),
-calls between verified files, strings.
+Planned, in order: calls between verified files, strings.
 
 ## Optional lint rules
 
