@@ -16,7 +16,7 @@ export function truthy(x: SafeInt): SafeInt {
   return 0 as SafeInt;
 }
 
-export function push(xs: SafeInt[]): SafeInt { // expect: mutable arrays are not in the subset
+export function push(xs: SafeInt[]): SafeInt { // expect: use `readonly T[]` here
   return xs.length as SafeInt;
 }
 
@@ -179,3 +179,30 @@ export type WithInt = { readonly kind: "n" } | SafeInt; // expect: a union's var
 export type Link = { readonly kind: "link"; readonly next: Link | undefined }; // expect: recursive records are not in the subset
 export type End = { readonly kind: "end" };
 export type Chain = Link | End;
+
+function firstOf(xs: readonly Nat[]): readonly Nat[] {
+  return xs.slice(0, 0);
+}
+
+export function aliases(): Nat {
+  const out: Nat[] = [];
+  const other = out; // expect: `out` is a `T[]` that this function changes
+  out.push(1 as Nat);
+  const back = firstOf(out); // expect: `out` is a `T[]` that this function changes
+  return (other.length + back.length) as Nat;
+}
+
+export function notFresh(xs: readonly Nat[]): Nat {
+  const copy: Nat[] = firstOf(xs) as Nat[]; // expect: a `T[]` must start as a new array
+  return copy.length as Nat;
+}
+
+export function pushValue(): Nat {
+  const out: Nat[] = [];
+  const n = out.push(1 as Nat); // expect: `push` is only allowed as a statement
+  return n as Nat;
+}
+
+export function mapped(xs: readonly Nat[]): readonly Nat[] {
+  return xs.map((x) => x); // expect: array method `map` is not in the verified subset
+}

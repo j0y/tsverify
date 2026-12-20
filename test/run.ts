@@ -26,6 +26,7 @@ import {
   triangle,
   withTax,
 } from "../examples/ok.verified.ts";
+import { add as addTodo, completeAll, evens, histogram, open as openTodos, removeAt, type Todo } from "../examples/arrays.verified.ts";
 import { command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, spaces } from "../examples/strings.verified.ts";
 import { totalOf } from "../examples/caller.ts";
 import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, type Move, nudge, reduce, replayRight, setTo, START, stepRight, weight } from "../examples/unions.verified.ts";
@@ -115,12 +116,28 @@ test("the prelude computes what JS computes", () => {
     }
   }
 
+  for (let i = 0; i < 40; i++) {
+    const xs = Array.from({ length: rand(6) }, () => rand(100) - 50);
+    const ys = Array.from({ length: rand(4) }, () => rand(100));
+    const seq = (a: number[]) => `[${a.join(", ")}]`;
+    add(`TSV_Append<int>(${seq(xs)}, ${seq(ys)})`, seq([...xs, ...ys]));
+    const j = rand(xs.length + 1);
+    const k = j + rand(xs.length - j + 1);
+    add(`TSV_ArrSlice<int>(${seq(xs)}, ${j}, ${k})`, seq(xs.slice(j, k)));
+    if (xs.length > 0) {
+      const at = rand(xs.length);
+      const copy = [...xs];
+      copy[at] = 7;
+      add(`TSV_Set<int>(${seq(xs)}, ${at}, 7)`, seq(copy));
+    }
+  }
+
   const out = runPrelude(cases.map((c) => `print ${c.dafny}, "\\n";`).join("\n")).trim().split("\n");
   assert.equal(out.length, cases.length);
   cases.forEach((c, i) => assert.equal(out[i], c.js, `${c.dafny}: the model gives ${out[i]}, JS gives ${c.js}`));
 });
 
-for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts", "examples/shop.verified.ts", "examples/strings.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
+for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts", "examples/shop.verified.ts", "examples/strings.verified.ts", "examples/arrays.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
   test(`prove ${file}`, () => golden(file, verifyFile(file).diagnostics));
 }
 
@@ -257,6 +274,21 @@ test("named union variants run as plain objects", () => {
   const m: Move = { kind: "move", dx: 10 as Int<-10, 10>, dy: 0 as Int<-10, 10> };
   assert.equal(faster(m), m);
   assert.deepEqual(faster({ ...m, dx: -3 as Int<-10, 10> }), { kind: "move", dx: -2, dy: 0 });
+});
+
+test("verified array building runs as plain TypeScript", () => {
+  const t = (id: number, done: boolean) => ({ id, title: `t${id}`, done }) as unknown as Todo;
+  const todos = [t(1, false), t(2, true), t(3, false)];
+  const more = addTodo(todos, t(4, false));
+  assert.deepEqual(more?.map((x) => x.id), [1, 2, 3, 4]);
+  assert.equal(todos.length, 3); // the input is untouched
+  assert.deepEqual(removeAt(todos, 1 as Nat).map((x) => x.id), [1, 3]);
+  assert.equal(removeAt(todos, 5 as Nat), todos);
+  assert.deepEqual(openTodos(todos).map((x) => x.id), [1, 3]);
+  assert.deepEqual(completeAll(todos).map((x) => x.done), [true, true, true]);
+  assert.deepEqual(todos.map((x) => x.done), [false, true, false]);
+  assert.deepEqual(histogram([1, 1, 9] as unknown as Int<0, 9>[]), [0, 2, 0, 0, 0, 0, 0, 0, 0, 1]);
+  assert.equal(evens(10 as Int<0, 1000>), 5);
 });
 
 test("verified string code runs as plain TypeScript", () => {

@@ -140,7 +140,10 @@ strings: `JSON.parse` (which throws on bad input) stays in unverified code.
 for fields.
 
 ## What is proved
-- array and string indexes are in range
+- array and string indexes are in range, including `xs[i] = v` (JS would
+  grow the array and leave holes) and `slice` (JS clamps, and counts negative
+  indexes from the end)
+- arrays never get longer than 2^32 − 1 elements, past which JS throws
 - string `+` never makes a string longer than 268,435,440 UTF-16 code units,
   the smallest engine limit (V8 on 32-bit; Hermes allows 2^28, V8 on 64-bit
   2^29 − 24), past which JS throws `RangeError`
@@ -169,13 +172,40 @@ of records, and `T | undefined` of those (no other unions, no `null`).
 Statements: `const`/`let`, assignment, `+=` etc., `++`, `if`, `switch` (on a
 string, an integer or a union's tag), `while`, `for`, `break`, `return` (also
 bare `return;` and falling off the end in a `T | undefined` function, as in
-JS), `throw`. Expressions: integer, string and array literals (no spreads or
-holes), template literals, `undefined`, arithmetic, comparisons,
+JS), `throw`. Expressions: integer, string and array literals (spreads of
+arrays allowed, no holes), `xs.slice(i, j)`, template literals, `undefined`, arithmetic, comparisons,
 `=== undefined`, `??`, `as Int<…>`, record literals and `r.field`. `===`
 only compares integers, booleans, strings and `undefined`: JS compares arrays
 and records by reference. Calls: functions in the same
 file or imported from another verified file, `Math.floor/abs/min/max`.
 Anything else is reported as outside the subset.
+
+### Building arrays
+
+Parameters, fields and results are `readonly T[]`. To build an array, either
+write it as a value (`[...todos, todo]`, `[...xs.slice(0, i), ...xs.slice(i + 1)]`)
+or fill a local `T[]` and return it:
+
+```ts
+export function open(todos: readonly Todo[]): readonly Todo[] {
+  ensures((r: readonly Todo[]) => r.length <= todos.length);
+  const out: Todo[] = [];
+  for (let i = 0; i < todos.length; i++) {
+    invariant(0 <= i && i <= todos.length);
+    invariant(out.length <= i);
+    if (!todos[i].done) out.push(todos[i]);
+  }
+  return out;
+}
+```
+
+A local `T[]` starts as an array literal and changes with `push` (as a
+statement) and `xs[i] = v`. JS arrays are shared by reference, so it may
+never get a second name: it can be read, spread (`[...xs]` copies it),
+returned, or passed to a function whose result can't contain an array.
+Storing it in another variable, a record or another array is rejected, and
+so are `T[]` constants, parameters, fields and nested `T[][]`. `map`,
+`filter` and the other array methods aren't in the subset yet.
 
 Verified files import only from `"tsverify"` and other `*.verified.ts`
 files, with named imports: types, records, unions, constants and functions.

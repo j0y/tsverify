@@ -104,6 +104,16 @@ function TSV_Min(a: int, b: int): int { if a <= b then a else b }
 function TSV_Max(a: int, b: int): int { if a >= b then a else b }
 // \`T | undefined\`: TSV_None is \`undefined\`, TSV_Some(v) is v.
 datatype TSV_Option<T> = TSV_None | TSV_Some(TSV_value: T)
+// Arrays: appending past 2^32 − 1 elements throws in JS.
+function TSV_Append<T>(a: JsArray<T>, b: JsArray<T>): JsArray<T>
+  requires |a| + |b| <= 4294967295 # the array may get longer than 2^32 − 1 elements, which throws
+{ a + b }
+function TSV_Set<T>(a: JsArray<T>, i: int, v: T): JsArray<T>
+  requires 0 <= i < |a| # index may be out of range (JS would grow the array instead, leaving holes)
+{ a[i := v] }
+function TSV_ArrSlice<T>(a: JsArray<T>, i: int, j: int): JsArray<T>
+  requires 0 <= i <= j <= |a| # slice(start, end) needs 0 <= start <= end <= length (JS clamps, and counts negative indexes from the end)
+{ a[i..j] }
 // Strings are sequences of UTF-16 code units, as JS \`length\` and indexes count them.
 const TSV_MAX_STRING: int := ${MAX_STRING}
 type TSV_Unit = x: int | 0 <= x <= 65535
@@ -346,6 +356,8 @@ export class Translator {
   private consts = new Map<ts.Node, string>();
   private module = "";
   private obligations = 0;
+  /** Local `T[]` variables: arrays verified code may change, never aliased. */
+  private mutableArrays = new Set<ts.Node>();
   /** Records of the current file that a union names as variants → that union. */
   private namedVariants = new Map<ts.Node, ts.TypeAliasDeclaration>();
   /** Record types by declaration: the alias or interface, and its type literal. */
@@ -808,7 +820,7 @@ export class Translator {
       return `JsArray<${this.type(node.type.elementType)}>`;
     }
     if (ts.isArrayTypeNode(node)) {
-      throw new Unsupported(node, "mutable arrays are not in the subset yet; use `readonly T[]`");
+      throw new Unsupported(node, "use `readonly T[]` here: only local variables may be a `T[]` that the function changes");
     }
     if (ts.isTypeLiteralNode(node)) {
       throw new Unsupported(node, "name the record type: `type R = { readonly ... }`");
@@ -991,6 +1003,8 @@ export class Translator {
 
   private functionDecl(fi: FnInfo): string {
     const d = fi.decl;
+    this.collectMutableArrays(d.body!);
+    this.checkArrayAliases(d.body!);
     const params = d.parameters.map((p) => {
       if (!ts.isIdentifier(p.name) || p.initializer || p.questionToken || p.dotDotDotToken || !p.type) {
         throw new Unsupported(p, "parameters must be plain `name: Type`");
@@ -1166,7 +1180,14 @@ export class Translator {
   private varDecl(d: ts.VariableDeclaration, c: Ctx): string {
     if (!ts.isIdentifier(d.name)) throw new Unsupported(d, "destructuring is not supported");
     if (!d.initializer) throw new Unsupported(d, "variables must be initialized");
-    const t = d.type ? this.type(d.type) : this.inferredType(d.initializer, d);
+    const mutable = d.type && this.mutableElement(d.type);
+    if (mutable) {
+      if (!ts.isArrayLiteralExpression(d.initializer)) {
+        throw new Unsupported(d.initializer, "a `T[]` must start as a new array (an array literal), so nothing else can change it");
+      }
+      this.mutableArrays.add(d);
+    }
+    const t = mutable ? `JsArray<${this.type(mutable)}>` : d.type ? this.type(d.type) : this.inferredType(d.initializer, d);
     const init = this.coerce(this.expr(d.initializer, c), d.initializer, this.declaredTypeOf(d));
     return `${dafnyName(d.name.text)}${t ? `: ${t}` : ""} := ${init}`;
   }
@@ -1231,6 +1252,17 @@ export class Translator {
     }
     if (lib === "requires" || lib === "ensures") throw new Unsupported(e, `${lib}(...) must come first in the function body`);
     if (lib === "invariant" || lib === "decreases") throw new Unsupported(e, `${lib}(...) must come first in a loop body`);
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "push") {
+      const arr = this.mutableArray(e.expression.expression);
+      if (!arr) throw new Unsupported(e, "`push` works on a local `T[]` (parameters and fields are readonly)");
+      if (e.arguments.length === 0 || e.arguments.some((a) => ts.isSpreadElement(a))) {
+        throw new Unsupported(e, "`push` takes the new elements (no spreads)");
+      }
+      const elem = this.elementType(this.typeOf(arr));
+      const items = e.arguments.map((a) => this.coerce(this.expr(a, c), a, elem));
+      const name = dafnyName(arr.text);
+      return `${name} := ${this.mark(e, `TSV_Append(${name}, [${items.join(", ")}])`)};`;
+    }
     if (ts.isCallExpression(e)) {
       const fi = this.userFunction(e.expression);
       const call = this.expr(e, { ...c, allowMethodCall: true });
@@ -1245,6 +1277,14 @@ export class Translator {
         [ts.SyntaxKind.SlashEqualsToken]: "TSV_Div",
         [ts.SyntaxKind.PercentEqualsToken]: "TSV_Mod",
       };
+      if (ts.isElementAccessExpression(e.left)) {
+        const arr = this.mutableArray(e.left.expression);
+        if (!arr) throw new Unsupported(e.left, "only a local `T[]` can be changed (parameters and fields are readonly)");
+        if (e.operatorToken.kind !== ts.SyntaxKind.EqualsToken) throw new Unsupported(e, "only `xs[i] = v` changes an element");
+        const name = dafnyName(arr.text);
+        const v = this.coerce(this.expr(e.right, c), e.right, this.elementType(this.typeOf(arr)));
+        return `${name} := ${this.mark(e, `TSV_Set(${name}, ${this.intExpr(e.left.argumentExpression, c)}, ${v})`)};`;
+      }
       const target = this.assignTarget(e.left);
       const declared = this.declaredTypeOfName(e.left);
       if (e.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
@@ -1273,8 +1313,85 @@ export class Translator {
     throw new Unsupported(e, "this statement is not in the verified subset");
   }
 
+  /** Registers the function's local `T[]` declarations before its body is translated. */
+  private collectMutableArrays(body: ts.Node): void {
+    const visit = (n: ts.Node): void => {
+      if (ts.isVariableDeclaration(n) && n.type && this.mutableElement(n.type)) this.mutableArrays.add(n);
+      ts.forEachChild(n, visit);
+    };
+    visit(body);
+  }
+
+  /** The element type node of `T[]` / `Array<T>`, a local array verified code may change. */
+  private mutableElement(t: ts.TypeNode): ts.TypeNode | undefined {
+    if (ts.isArrayTypeNode(t)) return t.elementType;
+    if (ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName) && t.typeName.text === "Array" && t.typeArguments?.length === 1) {
+      return t.typeArguments[0];
+    }
+    return undefined;
+  }
+
+  /** The local mutable array `e` names, if it names one. */
+  private mutableArray(e: ts.Expression): ts.Identifier | undefined {
+    while (ts.isParenthesizedExpression(e)) e = e.expression;
+    if (!ts.isIdentifier(e)) return undefined;
+    const decl = this.symbolOf(e)?.valueDeclaration;
+    return decl && this.mutableArrays.has(decl) ? e : undefined;
+  }
+
+  /**
+   * JS arrays are shared by reference, but the model treats them as values:
+   * after \`const b = a; b.push(1)\`, \`a\` changed too. So a local \`T[]\` is only
+   * read, changed, spread (a copy), passed to a function whose result can't
+   * hold an array (it can't hand the array back), or used in a \`return\`, after
+   * which nothing changes it.
+   */
+  private checkArrayAliases(body: ts.Node): void {
+    const visit = (n: ts.Node): void => {
+      if (ts.isIdentifier(n) && this.mutableArray(n) && !this.arrayUseAllowed(n)) {
+        this.problems.push({
+          node: n,
+          message:
+            `\`${n.text}\` is a \`T[]\` that this function changes: other names for it would change too. ` +
+            "Read it, spread it (`[...xs]` copies), or return it",
+        });
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(body);
+  }
+
+  private arrayUseAllowed(id: ts.Identifier): boolean {
+    const p = id.parent;
+    if (ts.isVariableDeclaration(p) && p.name === id) return true;
+    if (ts.isPropertyAccessExpression(p) && p.expression === id) return true; // length, push, slice
+    if (ts.isElementAccessExpression(p) && p.expression === id) return true;
+    if (ts.isSpreadElement(p)) return true;
+    if (ts.isBinaryExpression(p) && p.left === id && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      return ts.isArrayLiteralExpression(p.right); // a new array
+    }
+    if (ts.isCallExpression(p) && p.arguments.includes(id)) {
+      const fi = this.userFunction(p.expression);
+      if (fi && !fi.isVoid && fi.returnType && !this.mayHoldArray(fi.returnType)) return true;
+    }
+    for (let a: ts.Node = id; !ts.isFunctionDeclaration(a); a = a.parent) {
+      if (ts.isReturnStatement(a)) return true;
+    }
+    return false;
+  }
+
+  /** Whether a value of type \`t\` could contain an array (directly, or in a record or union). */
+  private mayHoldArray(t: ts.Type, seen = new Set<ts.Type>()): boolean {
+    if (seen.has(t)) return false;
+    seen.add(t);
+    if (this.checker.isArrayType(t)) return true;
+    if (t.isUnion()) return t.types.some((x) => this.mayHoldArray(x, seen));
+    if (this.isNumberish(t) || this.isBoolish(t) || this.isStringish(t) || t.flags & ts.TypeFlags.Undefined) return false;
+    return t.getProperties().some((p) => this.mayHoldArray(this.checker.getTypeOfSymbol(p), seen));
+  }
+
   private assignTarget(e: ts.Expression): string {
-    if (!ts.isIdentifier(e)) throw new Unsupported(e, "only local variables can be assigned (arrays are readonly)");
+    if (!ts.isIdentifier(e)) throw new Unsupported(e, "only local variables and elements of a local `T[]` can be assigned");
     return dafnyName(e.text);
   }
 
@@ -1586,15 +1703,28 @@ export class Translator {
     }
     if (ts.isCallExpression(e)) return this.call(e, c);
     if (ts.isArrayLiteralExpression(e)) {
-      // A JS array literal without spreads or holes is exactly a sequence.
+      // A JS array literal without holes is exactly a sequence; `...xs`
+      // copies the elements of an array.
+      let arr = this.checker.getContextualType(e) ?? this.typeOf(e);
+      // In a `T[] | undefined` slot the literal itself is the `T[]`.
+      if (arr.isUnion()) arr = arr.types.find((t) => this.checker.isArrayType(t)) ?? arr;
+      const elem = this.elementType(arr);
+      const pieces: string[] = [];
+      let run: string[] = [];
       for (const el of e.elements) {
-        if (ts.isSpreadElement(el) || ts.isOmittedExpression(el)) {
-          throw new Unsupported(el, "array literals may not contain spreads or holes");
+        if (ts.isOmittedExpression(el)) throw new Unsupported(el, "array literals may not have holes");
+        if (ts.isSpreadElement(el)) {
+          if (!this.checker.isArrayType(this.typeOf(el.expression))) throw new Unsupported(el, "only arrays can be spread here");
+          if (run.length) pieces.push(`[${run.join(", ")}]`);
+          run = [];
+          pieces.push(this.coerce(this.expr(el.expression, inner), el.expression, arr));
+        } else {
+          run.push(this.coerce(this.expr(el, inner), el, elem));
         }
       }
-      const arr = this.checker.getContextualType(e) ?? this.typeOf(e);
-      const elem = this.checker.isArrayType(arr) ? this.checker.getTypeArguments(arr as ts.TypeReference)[0] : undefined;
-      return `[${e.elements.map((el) => this.coerce(this.expr(el, inner), el, elem)).join(", ")}]`;
+      if (run.length || pieces.length === 0) pieces.push(`[${run.join(", ")}]`);
+      if (c.spec) return `(${pieces.join(" + ")})`;
+      return pieces.reduce((acc, x) => `TSV_Append(${acc}, ${x})`);
     }
     if (ts.isObjectLiteralExpression(e)) return this.recordLiteral(e, inner);
     if (ts.isNonNullExpression(e)) throw new Unsupported(e, "`!` non-null assertions are not allowed");
@@ -1724,6 +1854,11 @@ export class Translator {
     const v = u.variants.find((x) => x.tag === lit.text);
     if (!v) throw new Unsupported(lit, `no variant of \`${u.tsName}\` has ${u.tag} "${lit.text}"`);
     return `(${this.expr(acc.expression, c)}).${v.ctor}?`;
+  }
+
+  /** The element type of an array type. */
+  private elementType(t: ts.Type): ts.Type | undefined {
+    return this.checker.isArrayType(t) ? this.checker.getTypeArguments(t as ts.TypeReference)[0] : undefined;
   }
 
   private identifier(e: ts.Identifier, c: Ctx): string {
@@ -1924,6 +2059,16 @@ export class Translator {
 
     if (ts.isPropertyAccessExpression(callee) && this.isStringish(this.typeOf(callee.expression))) {
       return this.stringMethod(e, callee, inner);
+    }
+    if (ts.isPropertyAccessExpression(callee) && this.checker.isArrayType(this.typeOf(callee.expression))) {
+      if (callee.questionDotToken || e.questionDotToken) throw new Unsupported(e, "`?.` is not supported: check for `undefined` first");
+      const xs = this.expr(callee.expression, inner);
+      if (callee.name.text === "slice" && e.arguments.length >= 1 && e.arguments.length <= 2) {
+        const end = e.arguments[1] ? this.intExpr(e.arguments[1], inner) : `|${xs}|`;
+        return `TSV_ArrSlice(${xs}, ${this.intExpr(e.arguments[0]!, inner)}, ${end})`;
+      }
+      if (callee.name.text === "push") throw new Unsupported(e, "`push` is only allowed as a statement");
+      throw new Unsupported(callee.name, `array method \`${callee.name.text}\` is not in the verified subset`);
     }
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Math") {
       const name = callee.name.text;

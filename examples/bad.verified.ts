@@ -125,3 +125,18 @@ export function square(x: SafeInt): SafeInt {
 export function tooTight(a: Int<0, 100>, b: Int<0, 100>): Int<0, 9999> {
   return (a * b) as Int<0, 9999>; // expect: outside Int<0, 9999>
 }
+
+export function setAt(xs: readonly Nat[], i: Nat, v: Nat): readonly Nat[] {
+  const out: Nat[] = [...xs];
+  out[i] = v; // expect: index may be out of range (JS would grow the array
+  return out;
+}
+
+/** Doubling an array of any length can pass 2^32 − 1 elements. */
+export function doubled(xs: readonly Nat[]): readonly Nat[] {
+  return [...xs, ...xs]; // expect: longer than 2^32 − 1 elements
+}
+
+export function middle(xs: readonly Nat[]): readonly Nat[] {
+  return xs.slice(1, 3); // expect: slice(start, end) needs 0 <= start <= end <= length
+}
