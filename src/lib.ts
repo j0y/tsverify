@@ -12,14 +12,15 @@ declare const IntBrand: unique symbol;
  * The brand is required, so `tsc` rejects a plain `number`, a float, a bare
  * literal or an `Int` of another range where an `Int<Lo, Hi>` is expected.
  * Every way in is checked before the program runs, or forced into a branch:
- * - verified code: `expr as Percent` is a proof obligation (`tsverify file.ts`);
- * - other code: `85 as Percent` is checked by the lint (`tsverify` on unmarked files), which rejects
- *   any cast it can't check;
- * - runtime data: `Percent.from(x)` gives `Percent | undefined`, and `tsc`
- *   makes the caller handle `undefined`.
+ * - in `*.verified.ts` files, `expr as Percent` is a proof obligation, so
+ *   constants live there too: `export const PASS = 60 as Percent`;
+ * - in other files, the `tsverify/eslint` rules forbid casts, `any`, `!` and
+ *   unchecked indexing, so the only way in is
+ * - `Percent.from(x)`, which gives `Percent | undefined`, and `tsc` makes the
+ *   caller handle `undefined`.
  *
- * The `"Int"` member keeps casts between ranges legal for `tsc` (the verifier
- * or the linter checks them); `Lo | Hi` keeps assignment between ranges illegal.
+ * The `"Int"` member keeps casts between ranges legal for `tsc` (verified code
+ * proves them); `Lo | Hi` keeps assignment between ranges illegal.
  */
 export type Int<Lo extends number, Hi extends number> = number & {
   readonly [IntBrand]: Lo | Hi | "Int";
@@ -37,8 +38,7 @@ export interface IntRange<Lo extends number, Hi extends number> {
 
 /**
  * `export const Percent = intRange(0, 100)` next to
- * `export type Percent = Int<0, 100>`. Bounds must be safe integer literals
- * with lo <= hi (checked by the lint).
+ * `export type Percent = Int<0, 100>`, with the same safe integer bounds.
  */
 export function intRange<Lo extends number, Hi extends number>(lo: Lo, hi: Hi): IntRange<Lo, Hi> {
   const is = (x: unknown): x is Int<Lo, Hi> => typeof x === "number" && Number.isInteger(x) && lo <= x && x <= hi;

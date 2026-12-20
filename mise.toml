@@ -7,7 +7,7 @@ description = "Install npm dependencies"
 run = "npm install"
 
 [tasks.verify]
-description = "Prove // @tsverify files, lint the rest: mise run verify [file.ts...]"
+description = "Prove *.verified.ts files: mise run verify [file.verified.ts...]"
 run = "node src/cli.ts"
 
 [tasks.build]
@@ -23,3 +23,8 @@ run = "npx tsc -p ."
 description = "Type-check, then run the golden verification tests"
 depends = ["typecheck"]
 run = "node --test test/run.ts"
+
+[tasks.lint]
+description = "Run the recommended lint rules on the examples (caller-bad.ts fails on purpose)"
+depends = ["build"]
+run = "npx eslint examples/"

@@ -1,4 +1,3 @@
-// @tsverify
 // Constructs outside the verified subset are rejected before any proof runs.
 import { type SafeInt } from "tsverify";
 

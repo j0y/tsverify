@@ -804,6 +804,15 @@ export class Translator {
       return `(${this.intExpr(e.expression, inner)} as ${t})`;
     }
     if (ts.isCallExpression(e)) return this.call(e, c);
+    if (ts.isArrayLiteralExpression(e)) {
+      // A JS array literal without spreads or holes is exactly a sequence.
+      for (const el of e.elements) {
+        if (ts.isSpreadElement(el) || ts.isOmittedExpression(el)) {
+          throw new Unsupported(el, "array literals may not contain spreads or holes");
+        }
+      }
+      return `[${e.elements.map((el) => this.expr(el, inner)).join(", ")}]`;
+    }
     if (ts.isNonNullExpression(e)) throw new Unsupported(e, "`!` non-null assertions are not allowed");
     throw new Unsupported(e, `\`${ts.SyntaxKind[e.kind]}\` is not in the verified subset`);
   }

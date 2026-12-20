@@ -1,4 +1,3 @@
-// @tsverify
 // Deliberate bugs. Each one is marked with an `expect:` comment holding part of
 // the error the verifier must report on that line; no other line may get one.
 import { type Int, type Nat, type SafeInt, ensures, requires } from "tsverify";
@@ -51,3 +50,5 @@ function getChecked(xs: readonly Percent[], i: Nat): Percent {
 export function narrow(x: Percent): Celsius {
   return x as Celsius; // expect: outside Celsius
 }
+
+export const TOO_HOT: readonly Celsius[] = [20 as Celsius, 70 as Celsius]; // expect: outside Celsius

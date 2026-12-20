@@ -1,4 +1,3 @@
-// @tsverify
 // Every function here is proved free of runtime errors: no out-of-range index,
 // no integer leaving its declared range, no reachable `throw`.
 import {
@@ -21,6 +20,12 @@ export type Cents = Int<-10_000_000_000, 10_000_000_000>;
 /** A temperature anywhere on Earth, in °C. */
 export type Celsius = Int<-90, 60>;
 export const Celsius = intRange(-90, 60);
+
+/** Constants are proved here, so unverified code never needs a cast. */
+export const PASSING = 60 as Percent;
+export const FULL = 100 as Percent;
+export const SAMPLE_SCORES: readonly Percent[] = [10 as Percent, 20 as Percent, 30 as Percent];
+export const FREEZING = 0 as Celsius;
 
 /** Average of two percentages, rounded down. */
 export function avg(a: Percent, b: Percent): Percent {

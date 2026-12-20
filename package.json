@@ -11,6 +11,10 @@
     ".": {
       "types": "./dist/lib.d.ts",
       "default": "./dist/lib.js"
+    },
+    "./eslint": {
+      "types": "./dist/eslint.d.ts",
+      "default": "./dist/eslint.js"
     }
   },
   "files": [
@@ -28,6 +32,8 @@
     "typescript": "^5.9"
   },
   "devDependencies": {
-    "@types/node": "^24"
+    "@types/node": "^24",
+    "eslint": "^10.17.0",
+    "typescript-eslint": "^8.76.0"
   }
 }

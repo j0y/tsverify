@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Usage: tsverify [--emit] [--time-limit SECONDS] [file.ts...]
+// Usage: tsverify [--emit] [--time-limit SECONDS] [file.verified.ts...]
 //
-// Files marked `// @tsverify` are proved free of runtime errors; all other
-// files are type-checked and linted for unchecked ways into an Int. With no
-// files, checks every file of the tsconfig.json found from the current directory.
+// Proves `*.verified.ts` files free of runtime errors. With no files, proves
+// every `*.verified.ts` file of the tsconfig.json found from the current
+// directory. Other files are checked by the project's linter (tsverify/eslint).
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { checkFiles, projectFiles } from "./check.ts";
+import { projectVerifiedFiles, proveFiles } from "./check.ts";
 import type { Diagnostic } from "./verify.ts";
 
 const { values, positionals } = parseArgs({
@@ -18,14 +18,14 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
 });
 if (values.help) {
-  console.log(`usage: tsverify [--emit] [--time-limit SECONDS] [file.ts...]
+  console.log(`usage: tsverify [--emit] [--time-limit SECONDS] [file.verified.ts...]
 
-Files whose leading comments include \`// @tsverify\` are proved free of
-runtime errors (with Dafny). Every other file is type-checked and linted, so
-that no value gets into an Int<Lo, Hi> unchecked. With no files, checks the
-project of the tsconfig.json found from the current directory.
+Proves *.verified.ts files free of runtime errors (with Dafny). With no files,
+proves every *.verified.ts file of the project (the tsconfig.json found from the
+current directory). Other files are left to your linter: add the rules from
+"tsverify/eslint" so no value gets into an Int<Lo, Hi> unchecked.
 
-  --emit               print the paths of the generated Dafny files
+  --emit                print the paths of the generated Dafny files
   --time-limit SECONDS  Dafny time limit per proof (default 20)`);
   process.exit(0);
 }
@@ -44,15 +44,21 @@ function print(diagnostics: Diagnostic[]): void {
 }
 
 try {
-  const files = positionals.length ? positionals : projectFiles();
+  const files = positionals.length ? positionals : projectVerifiedFiles();
+  if (files.length === 0) {
+    console.log("no *.verified.ts files found: nothing to prove");
+    process.exit(0);
+  }
   const timeLimit = values["time-limit"] ? Number(values["time-limit"]) : undefined;
-  const result = checkFiles(files, timeLimit === undefined ? {} : { timeLimit });
+  const result = proveFiles(files, timeLimit === undefined ? {} : { timeLimit });
   print(result.diagnostics);
   if (values.emit) for (const f of result.dafnyFiles) console.log(`dafny: ${f}`);
   const n = result.diagnostics.length;
+  const plural = (k: number, word: string) => `${k} ${word}${k === 1 ? "" : "s"}`;
   console.log(
-    `${result.verified.length} verified, ${result.linted.length} linted: ` +
-      (n ? `${n} error${n === 1 ? "" : "s"}` : "no runtime errors possible, no unchecked Ints"),
+    n
+      ? `${plural(n, "error")} in ${plural(files.length, "verified file")}`
+      : `${plural(files.length, "file")} proved free of runtime errors`,
   );
   process.exit(n ? 1 : 0);
 } catch (e) {

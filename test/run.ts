@@ -1,12 +1,14 @@
 // Golden tests: every line marked `// expect: <text>` must get a diagnostic
 // containing <text>, and no unmarked line may get one.
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { checkFiles, isVerifiedSource } from "../src/check.ts";
-import { lintFiles } from "../src/lint.ts";
-import { type Diagnostic, verifyFile } from "../src/verify.ts";
-import { scores, second, warmest } from "../examples/caller.ts";
+import { ESLint } from "eslint";
+import { type Int, type Nat, type SafeInt } from "tsverify";
+import tsverifyEslint from "tsverify/eslint";
+import { isVerifiedPath, proveFiles } from "../src/check.ts";
+import { verifyFile } from "../src/verify.ts";
+import { first, half, scoreAt, warmest } from "../examples/caller.ts";
 import {
   avg,
   type Cents,
@@ -19,8 +21,12 @@ import {
   Percent as PercentRange,
   splitEvenly,
   total,
-} from "../examples/ok.ts";
-import { type Int, type Nat, type SafeInt } from "tsverify";
+} from "../examples/ok.verified.ts";
+
+interface Found {
+  line: number;
+  message: string;
+}
 
 function expectations(file: string): Map<number, string> {
   const out = new Map<number, string>();
@@ -33,7 +39,7 @@ function expectations(file: string): Map<number, string> {
   return out;
 }
 
-function golden(file: string, got: Diagnostic[]): void {
+function golden(file: string, got: Found[]): void {
   const expected = expectations(file);
   for (const d of got) {
     const want = expected.get(d.line);
@@ -45,12 +51,10 @@ function golden(file: string, got: Diagnostic[]): void {
   }
 }
 
-for (const file of ["examples/ok.ts", "examples/bad.ts", "examples/subset.ts"]) {
-  test(`verify ${file}`, () => golden(file, verifyFile(file).diagnostics));
-}
+// ---- the prover -----------------------------------------------------------
 
-for (const file of ["examples/caller.ts", "examples/caller-bad.ts"]) {
-  test(`lint ${file}`, () => golden(file, lintFiles([file])));
+for (const file of ["examples/ok.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
+  test(`prove ${file}`, () => golden(file, verifyFile(file).diagnostics));
 }
 
 test("tsc rejects unchecked Ints", () => {
@@ -60,15 +64,49 @@ test("tsc rejects unchecked Ints", () => {
   golden(file, got);
 });
 
+test("only *.verified.ts files are proved", () => {
+  assert.equal(isVerifiedPath("src/grades.verified.ts"), true);
+  assert.equal(isVerifiedPath("src/grades.verified.mts"), true);
+  assert.equal(isVerifiedPath("src/grades.ts"), false);
+  assert.equal(isVerifiedPath("src/verified.ts"), false);
+  assert.throws(() => proveFiles(["examples/caller.ts"]), /only \*\.verified\.ts files are proved/);
+});
+
+// ---- the recommended lint rules, run by ESLint with eslint.config.js -------
+
+const eslint = new ESLint();
+
+async function lint(file: string): Promise<Found[]> {
+  const [result] = await eslint.lintFiles([file]);
+  return result!.messages.map((m) => ({ line: m.line, message: `${m.ruleId ?? "parse"}: ${m.message}` }));
+}
+
+test("lint accepts examples/caller.ts", async () => {
+  assert.deepEqual(await lint("examples/caller.ts"), []);
+});
+
+test("lint rejects every unchecked way into an Int in examples/caller-bad.ts", async () => {
+  golden("examples/caller-bad.ts", await lint("examples/caller-bad.ts"));
+});
+
+test("lint skips *.verified.ts files, whose casts and indexes are proved", async () => {
+  assert.deepEqual(await lint("examples/ok.verified.ts"), []);
+  const config = (await eslint.calculateConfigForFile("examples/ok.verified.ts")) as { rules?: Record<string, unknown> };
+  assert.equal(config.rules?.["@typescript-eslint/no-unsafe-type-assertion"], undefined);
+  assert.equal(tsverifyEslint.verifiedFiles[0], "**/*.verified.ts");
+});
+
+// ---- runtime ----------------------------------------------------------------
+
 test("verified code runs as plain TypeScript", () => {
   assert.equal(avg(99 as Percent, 100 as Percent), 99);
-  assert.equal(get([10, 20, 30] as Percent[], 2 as Nat), 30);
+  assert.equal(get([10, 20, 30] as unknown as Percent[], 2 as Nat), 30);
   assert.equal(clamp(500 as SafeInt, -10 as Celsius, 40 as Celsius), 40);
   assert.equal(splitEvenly(-1000 as Cents, 3 as Int<1, 1000>), -334);
-  assert.equal(hottest([3, -1, 42, 7] as Celsius[]), 42);
-  assert.equal(total([10_000_000_000, 10_000_000_000] as Cents[]), 20_000_000_000);
-  assert.equal(lastPercent([1, 2, 3] as Percent[]), 3);
-  assert.deepEqual([scores, second, warmest], [[10, 20, 30], 20, 60]);
+  assert.equal(hottest([3, -1, 42, 7] as unknown as Celsius[]), 42);
+  assert.equal(total([10_000_000_000, 10_000_000_000] as unknown as Cents[]), 20_000_000_000);
+  assert.equal(lastPercent([1, 2, 3] as unknown as Percent[]), 3);
+  assert.deepEqual([half, warmest, first, scoreAt(2), scoreAt(3)], [80, 0, 10, 30, undefined]);
 });
 
 test("from and is never throw", () => {
@@ -79,45 +117,4 @@ test("from and is never throw", () => {
   assert.equal(PercentRange.from(0), 0);
   assert.equal(PercentRange.from(100), 100);
   assert.equal(PercentRange.is(-0), true);
-});
-
-test("the tests' own casts pass lint", () => {
-  assert.deepEqual(lintFiles(["test/run.ts"]), []);
-});
-
-test("the @tsverify marker is read from the leading comments only", () => {
-  assert.equal(isVerifiedSource("// @tsverify\nexport const x = 1;"), true);
-  assert.equal(isVerifiedSource("#!/usr/bin/env node\n// some header\n/* @tsverify */\nlet x;"), true);
-  assert.equal(isVerifiedSource("export const x = 1;\n// @tsverify"), false);
-  assert.equal(isVerifiedSource("// @tsverifying\nlet x;"), false);
-  assert.equal(isVerifiedSource('const s = "// @tsverify";'), false);
-});
-
-test("marked files are proved, all others linted and type-checked", () => {
-  const r = checkFiles(["examples/ok.ts", "examples/caller.ts", "test/run.ts"]);
-  assert.deepEqual(r.diagnostics, []);
-  assert.deepEqual(r.verified, ["examples/ok.ts"]);
-  assert.deepEqual(r.linted, ["examples/caller.ts", "test/run.ts"]);
-
-  const bad = checkFiles(["examples/bad.ts", "examples/caller-bad.ts", "examples/tsc-errors/unchecked.ts"]);
-  const sources = new Set(bad.diagnostics.map((d) => `${d.file} ${d.source}`));
-  assert.deepEqual([...sources].sort(), [
-    "examples/bad.ts proof",
-    "examples/caller-bad.ts lint",
-    "examples/tsc-errors/unchecked.ts typescript",
-  ]);
-});
-
-test("an unmarked file that fits the subset gets a hint to mark it", () => {
-  const ok = checkFiles(["examples/caller.ts"]); // not in the subset: no hint
-  assert.deepEqual(ok.diagnostics, []);
-  const copy = "examples/tsc-errors/unmarked.ts"; // tsc-errors/ is outside the project
-  writeFileSync(copy, readFileSync("examples/ok.ts", "utf8").replace("// @tsverify\n", "").replaceAll('"./', '"../'));
-  try {
-    const r = checkFiles([copy]);
-    assert.equal(r.verified.length, 0);
-    assert.match(r.diagnostics[0]!.message, /add `\/\/ @tsverify` at the top/);
-  } finally {
-    rmSync(copy);
-  }
 });
