@@ -1,0 +1,22 @@
+{
+  "name": "tsverify",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Prototype: prove TypeScript subset free of runtime errors via Dafny",
+  "bin": {
+    "tsverify": "src/cli.ts"
+  },
+  "scripts": {
+    "verify": "node src/cli.ts",
+    "typecheck": "tsc -p .",
+    "test": "node --test test/run.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "typescript": "^5.9"
+  },
+  "exports": {
+    ".": "./src/lib.ts"
+  }
+}

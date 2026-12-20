@@ -1,0 +1,20 @@
+[tools]
+node = "24"
+"github:dafny-lang/dafny" = "4.11.0"
+
+[tasks.install]
+description = "Install npm dependencies"
+run = "npm install"
+
+[tasks.verify]
+description = "Prove TS files free of runtime errors: mise run verify file.ts"
+run = "node src/cli.ts"
+
+[tasks.typecheck]
+description = "Type-check the project with tsc"
+run = "npx tsc -p ."
+
+[tasks.test]
+description = "Type-check, then run the golden verification tests"
+depends = ["typecheck"]
+run = "node --test test/run.ts"

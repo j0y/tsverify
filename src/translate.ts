@@ -1,0 +1,927 @@
+// Translates the verified TypeScript subset into Dafny, used only as a proof
+// target: the generated Dafny is never run or shipped.
+//
+// Soundness rests on this file: each construct is translated only if the
+// Dafny model matches JS semantics exactly for the values the subset allows
+// (integers within ±(2^53 − 1), booleans, readonly arrays).
+
+import ts from "typescript";
+
+export interface Problem {
+  node: ts.Node;
+  message: string;
+}
+
+/** A Dafny source range that came from one TS node. */
+export interface Span {
+  node: ts.Node;
+  startLine: number;
+  startCol: number;
+  endLine: number;
+  endCol: number;
+  order: number;
+}
+
+export interface Translation {
+  dafny: string;
+  spans: Span[];
+  /** Prelude line number → explanation, for "precondition failed" errors. */
+  preludeHints: Map<number, string>;
+  preludeLines: number;
+  /** Dafny type name → how to show it to the user. */
+  typeNames: Map<string, string>;
+  problems: Problem[];
+}
+
+const LIB_MODULE = "tsverify";
+const MAX_SAFE = 9007199254740991;
+const RESULT = "result'";
+
+// ---------------------------------------------------------------------------
+// Prelude: Dafny models of the JS operations the subset allows. Each
+// `requires` line is tagged (after `#`) with the message shown when it fails.
+
+const PRELUDE = `// tsverify prelude
+const TSV_MAX: int := ${MAX_SAFE}
+predicate TSV_Safe(x: int) { -TSV_MAX <= x <= TSV_MAX }
+type JsArray<T> = s: seq<T> | |s| <= 4294967295
+function TSV_Add(a: int, b: int): int
+  requires TSV_Safe(a + b) # \`+\` may leave the safe integer range ±(2^53 − 1)
+{ a + b }
+function TSV_Sub(a: int, b: int): int
+  requires TSV_Safe(a - b) # \`-\` may leave the safe integer range ±(2^53 − 1)
+{ a - b }
+function TSV_Mul(a: int, b: int): int
+  requires TSV_Safe(a * b) # \`*\` may leave the safe integer range ±(2^53 − 1)
+{ a * b }
+function TSV_Div(a: int, b: int): int
+  requires b != 0 # possible division by zero
+  requires a % b == 0 # \`/\` may produce a fraction; use Math.floor(a / b) for integer division
+{ a / b }
+function TSV_FloorDiv(a: int, b: int): int
+  requires b > 0 # Math.floor(a / b): divisor may be zero or negative (this prototype needs b > 0)
+{ a / b }
+function TSV_Mod(a: int, b: int): int
+  requires b > 0 # \`%\`: divisor may be zero or negative (this prototype needs b > 0)
+  requires a >= 0 # \`%\`: dividend may be negative (this prototype needs a >= 0)
+{ a % b }
+function TSV_Abs(a: int): int { if a < 0 then -a else a }
+function TSV_Min(a: int, b: int): int { if a <= b then a else b }
+function TSV_Max(a: int, b: int): int { if a >= b then a else b }
+// end prelude
+`;
+
+function buildPrelude(): { text: string; hints: Map<number, string>; lines: number } {
+  const hints = new Map<number, string>();
+  const out: string[] = [];
+  PRELUDE.split("\n").forEach((line, i) => {
+    const at = line.indexOf(" # ");
+    if (at >= 0) {
+      hints.set(i + 1, line.slice(at + 3));
+      out.push(line.slice(0, at));
+    } else {
+      out.push(line);
+    }
+  });
+  return { text: out.join("\n"), hints, lines: out.length - 1 };
+}
+
+// ---------------------------------------------------------------------------
+// Markers: every translated node is wrapped in invisible markers so that,
+// after stripping them, each Dafny position maps back to the innermost TS node.
+
+const OPEN = "\u0001";
+const MID = "\u0002";
+const CLOSE = "\u0003";
+
+export function stripMarkers(
+  text: string,
+  nodes: ts.Node[],
+): { clean: string; spans: Span[] } {
+  let clean = "";
+  let line = 1;
+  let col = 1;
+  let order = 0;
+  const stack: { id: number; line: number; col: number; order: number }[] = [];
+  const spans: Span[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === OPEN) {
+      const mid = text.indexOf(MID, i);
+      stack.push({ id: Number(text.slice(i + 1, mid)), line, col, order: order++ });
+      i = mid;
+    } else if (ch === CLOSE) {
+      const open = stack.pop()!;
+      spans.push({
+        node: nodes[open.id]!,
+        startLine: open.line,
+        startCol: open.col,
+        endLine: line,
+        endCol: col,
+        order: open.order,
+      });
+    } else {
+      clean += ch;
+      if (ch === "\n") {
+        line++;
+        col = 1;
+      } else {
+        col++;
+      }
+    }
+  }
+  return { clean, spans };
+}
+
+/** The innermost span containing a Dafny position (1-based line and column). */
+export function nodeAt(spans: Span[], line: number, col: number): ts.Node | undefined {
+  const before = (l1: number, c1: number, l2: number, c2: number) =>
+    l1 < l2 || (l1 === l2 && c1 <= c2);
+  let best: Span | undefined;
+  for (const s of spans) {
+    if (!before(s.startLine, s.startCol, line, col)) continue;
+    if (!before(line, col, s.endLine, s.endCol)) continue;
+    if (!best || s.order > best.order) best = s;
+  }
+  return best?.node;
+}
+
+// ---------------------------------------------------------------------------
+
+class Unsupported extends Error {
+  readonly node: ts.Node;
+  constructor(node: ts.Node, message: string) {
+    super(message);
+    this.node = node;
+  }
+}
+
+const DAFNY_KEYWORDS = new Set(
+  `abstract allocated as assert assume bool break by calc case char class codatatype
+  colemma const constructor continue datatype decreases default else ensures exists
+  expect export extends false forall fresh function ghost if imap import in include int
+  invariant is iset iterator label lemma map match method modifies modify module multiset
+  nameonly nat new newtype null object old opaque opened ORDINAL predicate print reads
+  real refines requires return returns reveal reveals seq set static string then this to
+  trait true twostate type unchanged var while witness yield yields`.split(/\s+/),
+);
+
+/** TS identifiers never contain `'`, so `v'…` cannot collide with a user name. */
+function dafnyName(name: string): string {
+  if (DAFNY_KEYWORDS.has(name) || name.startsWith("_") || name.includes("$") || name.startsWith("TSV_")) {
+    return "v'" + name.replaceAll("$", "'S");
+  }
+  return name;
+}
+
+const PREDEFINED_INTS: Record<string, [number, number]> = {
+  SafeInt: [-MAX_SAFE, MAX_SAFE],
+  Nat: [0, MAX_SAFE],
+};
+
+interface FnInfo {
+  decl: ts.FunctionDeclaration;
+  name: string;
+  mode: "function" | "method";
+  isVoid: boolean;
+}
+
+interface Ctx {
+  spec: boolean;
+  /** TS name → Dafny name (ensures' result parameter). */
+  rename: Map<string, string>;
+  allowMethodCall: boolean;
+  fn: FnInfo;
+}
+
+export class Translator {
+  private problems: Problem[] = [];
+  private nodes: ts.Node[] = [];
+  private intTypes = new Map<string, [number, number]>();
+  private typeNames = new Map<string, string>();
+  private aliases = new Map<string, string>();
+  private fns = new Map<ts.Declaration, FnInfo>();
+  /** Local name → name exported by the tsverify library. */
+  private libImports = new Map<string, string>();
+  private tempCounter = 0;
+
+  private readonly sf: ts.SourceFile;
+  private readonly checker: ts.TypeChecker;
+
+  constructor(sf: ts.SourceFile, checker: ts.TypeChecker) {
+    this.sf = sf;
+    this.checker = checker;
+  }
+
+  run(): Translation {
+    const chunks: string[] = [];
+
+    // Pass 1: imports, type aliases, function signatures.
+    for (const st of this.sf.statements) {
+      this.guard(() => {
+        if (ts.isImportDeclaration(st)) return this.collectImport(st);
+        if (ts.isTypeAliasDeclaration(st)) return chunks.push(this.typeAlias(st));
+        if (ts.isFunctionDeclaration(st)) return this.collectFunction(st);
+        if (ts.isVariableStatement(st)) return;
+        if (ts.isExportDeclaration(st)) return;
+        throw new Unsupported(st, `top-level \`${ts.SyntaxKind[st.kind]}\` is not in the verified subset`);
+      });
+    }
+    this.classifyFunctions();
+
+    // Pass 2: constants and function bodies.
+    for (const st of this.sf.statements) {
+      this.guard(() => {
+        if (ts.isVariableStatement(st)) chunks.push(this.topConst(st));
+      });
+    }
+    for (const fi of this.fns.values()) {
+      this.guard(() => chunks.push(this.functionDecl(fi)));
+    }
+
+    const types = [...this.intTypes].map(
+      ([name, [lo, hi]]) => `type ${name} = x: int | ${lo} <= x <= ${hi} witness ${lo}`,
+    );
+    const prelude = buildPrelude();
+    const body = [...types, "", ...chunks].join("\n");
+    const { clean, spans } = stripMarkers(body, this.nodes);
+    const offset = prelude.lines;
+    for (const s of spans) {
+      s.startLine += offset;
+      s.endLine += offset;
+    }
+    return {
+      dafny: prelude.text + clean + "\n",
+      spans,
+      preludeHints: prelude.hints,
+      preludeLines: prelude.lines,
+      typeNames: this.typeNames,
+      problems: this.problems,
+    };
+  }
+
+  private guard(f: () => unknown): void {
+    try {
+      f();
+    } catch (e) {
+      if (e instanceof Unsupported) this.problems.push({ node: e.node, message: e.message });
+      else throw e;
+    }
+  }
+
+  private mark(node: ts.Node, s: string): string {
+    const id = this.nodes.push(node) - 1;
+    return `${OPEN}${id}${MID}${s}${CLOSE}`;
+  }
+
+  // ---- declarations -------------------------------------------------------
+
+  private collectImport(st: ts.ImportDeclaration): void {
+    const from = (st.moduleSpecifier as ts.StringLiteral).text;
+    const bindings = st.importClause?.namedBindings;
+    if (from !== LIB_MODULE) {
+      throw new Unsupported(st, `imports other than "${LIB_MODULE}" are not supported by the prototype`);
+    }
+    if (!bindings || !ts.isNamedImports(bindings)) {
+      throw new Unsupported(st, `use named imports: import { requires, ... } from "${LIB_MODULE}"`);
+    }
+    for (const el of bindings.elements) {
+      this.libImports.set(el.name.text, (el.propertyName ?? el.name).text);
+    }
+  }
+
+  private typeAlias(st: ts.TypeAliasDeclaration): string {
+    if (st.typeParameters) throw new Unsupported(st, "generic type aliases are not supported");
+    const target = this.type(st.type);
+    const name = dafnyName(st.name.text);
+    this.aliases.set(st.name.text, name);
+    this.typeNames.set(name, `${st.name.text} (${this.typeNames.get(target) ?? target})`);
+    // Dafny reports the expanded type, so name the aliases next to the range.
+    if (target.startsWith("Int_")) this.nameInt(target, st.name.text);
+    return this.mark(st, `type ${name} = ${target}`);
+  }
+
+  private intType(node: ts.Node, lo: number, hi: number): string {
+    for (const v of [lo, hi]) {
+      if (!Number.isSafeInteger(v)) throw new Unsupported(node, `Int bound ${v} is not a safe integer`);
+    }
+    if (lo > hi) throw new Unsupported(node, `empty range Int<${lo}, ${hi}>`);
+    const fmt = (n: number) => (n < 0 ? `m${-n}` : `${n}`);
+    const name = `Int_${fmt(lo)}_${fmt(hi)}`;
+    this.intTypes.set(name, [lo, hi]);
+    if (!this.typeNames.has(name)) this.typeNames.set(name, `Int<${lo}, ${hi}>`);
+    return name;
+  }
+
+  private intAliases = new Map<string, Set<string>>();
+
+  /** Records `alias` as a name for an Int type, for error messages. */
+  private nameInt(intName: string, alias: string): string {
+    const names = this.intAliases.get(intName) ?? new Set<string>();
+    names.add(alias);
+    this.intAliases.set(intName, names);
+    const [lo, hi] = this.intTypes.get(intName)!;
+    this.typeNames.set(intName, `${[...names].join(" / ")} (Int<${lo}, ${hi}>)`);
+    return intName;
+  }
+
+  private literalBound(node: ts.TypeNode): number {
+    if (ts.isLiteralTypeNode(node)) {
+      const lit = node.literal;
+      if (ts.isNumericLiteral(lit)) return Number(lit.text);
+      if (
+        ts.isPrefixUnaryExpression(lit) &&
+        lit.operator === ts.SyntaxKind.MinusToken &&
+        ts.isNumericLiteral(lit.operand)
+      ) {
+        return -Number(lit.operand.text);
+      }
+    }
+    throw new Unsupported(node, "Int bounds must be integer literals");
+  }
+
+  private type(node: ts.TypeNode): string {
+    if (node.kind === ts.SyntaxKind.BooleanKeyword) return "bool";
+    if (node.kind === ts.SyntaxKind.NumberKeyword) {
+      throw new Unsupported(node, "plain `number` is not allowed in verified code; use Int<Lo, Hi> (or SafeInt, Nat)");
+    }
+    if (ts.isParenthesizedTypeNode(node)) return this.type(node.type);
+    if (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword && ts.isArrayTypeNode(node.type)) {
+      return `JsArray<${this.type(node.type.elementType)}>`;
+    }
+    if (ts.isArrayTypeNode(node)) {
+      throw new Unsupported(node, "mutable arrays are not in the subset yet; use `readonly T[]`");
+    }
+    if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
+      const name = node.typeName.text;
+      const lib = this.libImports.get(name);
+      const args = node.typeArguments ?? [];
+      if (lib === "Int" && args.length === 2) {
+        return this.intType(node, this.literalBound(args[0]!), this.literalBound(args[1]!));
+      }
+      if (lib && lib in PREDEFINED_INTS) {
+        const [lo, hi] = PREDEFINED_INTS[lib]!;
+        return this.nameInt(this.intType(node, lo, hi), lib);
+      }
+      if (name === "ReadonlyArray" && args.length === 1) return `JsArray<${this.type(args[0]!)}>`;
+      const alias = this.aliases.get(name);
+      if (alias) return alias;
+    }
+    throw new Unsupported(node, `type \`${node.getText(this.sf)}\` is not in the verified subset`);
+  }
+
+  private collectFunction(decl: ts.FunctionDeclaration): void {
+    if (!decl.name || !decl.body) throw new Unsupported(decl, "functions need a name and a body");
+    if (decl.asteriskToken || decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) {
+      throw new Unsupported(decl, "async functions and generators are not supported");
+    }
+    if (decl.typeParameters) throw new Unsupported(decl, "generic functions are not supported yet");
+    if (!decl.type) throw new Unsupported(decl.name, "verified functions need an explicit return type");
+    this.fns.set(decl, {
+      decl,
+      name: dafnyName(decl.name.text),
+      mode: "function",
+      isVoid: decl.type.kind === ts.SyntaxKind.VoidKeyword,
+    });
+  }
+
+  /**
+   * A function becomes a Dafny `function` (usable in contracts) if its body is
+   * only `const`s, `if`s and `return`s and it calls no method-style function.
+   * Anything with loops or mutation becomes a Dafny `method`.
+   */
+  private classifyFunctions(): void {
+    for (const fi of this.fns.values()) {
+      const body = this.bodyWithoutContracts(fi.decl);
+      if (fi.isVoid || !body.every((s) => this.isFunctional(s))) fi.mode = "method";
+    }
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const fi of this.fns.values()) {
+        if (fi.mode === "method") continue;
+        if (this.callees(fi.decl.body!).some((c) => c.mode === "method")) {
+          fi.mode = "method";
+          changed = true;
+        }
+      }
+    }
+  }
+
+  private isFunctional(s: ts.Statement): boolean {
+    if (ts.isVariableStatement(s)) return (s.declarationList.flags & ts.NodeFlags.Const) !== 0;
+    if (ts.isReturnStatement(s)) return true;
+    if (ts.isBlock(s)) return s.statements.every((x) => this.isFunctional(x));
+    if (ts.isIfStatement(s)) {
+      return this.isFunctional(s.thenStatement) && (!s.elseStatement || this.isFunctional(s.elseStatement));
+    }
+    if (ts.isExpressionStatement(s)) return this.libCall(s.expression) === "assert";
+    return false;
+  }
+
+  private callees(node: ts.Node): FnInfo[] {
+    const out: FnInfo[] = [];
+    const visit = (n: ts.Node) => {
+      if (ts.isCallExpression(n)) {
+        const fi = this.userFunction(n.expression);
+        if (fi) out.push(fi);
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(node);
+    return out;
+  }
+
+  private userFunction(callee: ts.Expression): FnInfo | undefined {
+    if (!ts.isIdentifier(callee)) return undefined;
+    const decl = this.checker.getSymbolAtLocation(callee)?.valueDeclaration;
+    return decl ? this.fns.get(decl) : undefined;
+  }
+
+  /** If `e` is a call to a tsverify library function, its exported name. */
+  private libCall(e: ts.Expression): string | undefined {
+    if (!ts.isCallExpression(e) || !ts.isIdentifier(e.expression)) return undefined;
+    return this.libImports.get(e.expression.text);
+  }
+
+  private contractCount(decl: ts.FunctionDeclaration): number {
+    const stmts = decl.body!.statements;
+    let n = 0;
+    while (n < stmts.length) {
+      const s = stmts[n]!;
+      if (!ts.isExpressionStatement(s)) break;
+      const lib = this.libCall(s.expression);
+      if (lib !== "requires" && lib !== "ensures" && lib !== "decreases") break;
+      n++;
+    }
+    return n;
+  }
+
+  private bodyWithoutContracts(decl: ts.FunctionDeclaration): ts.Statement[] {
+    return decl.body!.statements.slice(this.contractCount(decl));
+  }
+
+  private topConst(st: ts.VariableStatement): string {
+    if (!(st.declarationList.flags & ts.NodeFlags.Const)) {
+      throw new Unsupported(st, "only top-level `const` is supported");
+    }
+    const dummy: FnInfo = { decl: undefined!, name: "", mode: "function", isVoid: false };
+    const c: Ctx = { spec: false, rename: new Map(), allowMethodCall: false, fn: dummy };
+    return st.declarationList.declarations
+      .map((d) => {
+        if (!ts.isIdentifier(d.name) || !d.initializer) throw new Unsupported(d, "unsupported constant");
+        const t = d.type ? this.type(d.type) : this.inferredType(d.initializer, d);
+        if (!t) throw new Unsupported(d, "top-level constants must be integers or booleans");
+        return this.mark(d, `const ${dafnyName(d.name.text)}: ${t} := ${this.expr(d.initializer, c)}`);
+      })
+      .join("\n");
+  }
+
+  // ---- functions ------------------------------------------------------------
+
+  private functionDecl(fi: FnInfo): string {
+    const d = fi.decl;
+    const params = d.parameters.map((p) => {
+      if (!ts.isIdentifier(p.name) || p.initializer || p.questionToken || p.dotDotDotToken || !p.type) {
+        throw new Unsupported(p, "parameters must be plain `name: Type`");
+      }
+      return `${dafnyName(p.name.text)}: ${this.type(p.type)}`;
+    });
+    const ret = fi.isVoid ? undefined : this.type(d.type!);
+    const base: Ctx = { spec: true, rename: new Map(), allowMethodCall: false, fn: fi };
+
+    const clauses: string[] = [];
+    const stmts = d.body!.statements;
+    const nContracts = this.contractCount(d);
+    for (const s of stmts.slice(0, nContracts)) {
+      const call = (s as ts.ExpressionStatement).expression as ts.CallExpression;
+      const kind = this.libCall(call)!;
+      const arg = this.oneArg(call);
+      if (kind === "requires") clauses.push(this.mark(s, `  requires ${this.boolExpr(arg, base)}`));
+      if (kind === "decreases") clauses.push(this.mark(s, `  decreases ${call.arguments.map((a) => this.expr(a, base)).join(", ")}`));
+      if (kind === "ensures") {
+        if (!ts.isArrowFunction(arg) || ts.isBlock(arg.body) || arg.parameters.length > 1) {
+          throw new Unsupported(arg, "ensures takes an arrow function: ensures((r: T) => condition)");
+        }
+        const rename = new Map(base.rename);
+        const p = arg.parameters[0];
+        if (p) {
+          if (!ts.isIdentifier(p.name)) throw new Unsupported(p, "unsupported parameter");
+          if (fi.isVoid) throw new Unsupported(p, "a void function has no result to name");
+          rename.set(p.name.text, RESULT);
+        }
+        clauses.push(this.mark(s, `  ensures ${this.boolExpr(arg.body, { ...base, rename })}`));
+      }
+    }
+
+    const body = stmts.slice(nContracts);
+    const exec: Ctx = { spec: false, rename: new Map(), allowMethodCall: false, fn: fi };
+    if (fi.mode === "function") {
+      const header = `function ${fi.name}(${params.join(", ")}): (${RESULT}: ${ret})`;
+      return this.mark(d.name!, header) + "\n" + clauses.join("\n") + "\n{\n" + this.fnBody(body, exec, d) + "\n}\n";
+    }
+    const returns = ret ? ` returns (${RESULT}: ${ret})` : "";
+    const header = `method ${fi.name}(${params.join(", ")})${returns}`;
+    return this.mark(d.name!, header) + "\n" + clauses.join("\n") + "\n{\n" + this.stmts(body, exec) + "}\n";
+  }
+
+  private oneArg(call: ts.CallExpression): ts.Expression {
+    if (call.arguments.length !== 1) throw new Unsupported(call, "expected exactly one argument");
+    return call.arguments[0]!;
+  }
+
+  // ---- expression-style function bodies ---------------------------------
+
+  private alwaysExits(stmts: readonly ts.Statement[]): boolean {
+    return stmts.some(
+      (s) =>
+        ts.isReturnStatement(s) ||
+        ts.isThrowStatement(s) ||
+        (ts.isBlock(s) && this.alwaysExits(s.statements)) ||
+        (ts.isIfStatement(s) &&
+          !!s.elseStatement &&
+          this.alwaysExits(this.asList(s.thenStatement)) &&
+          this.alwaysExits(this.asList(s.elseStatement))),
+    );
+  }
+
+  private asList(s: ts.Statement): readonly ts.Statement[] {
+    return ts.isBlock(s) ? s.statements : [s];
+  }
+
+  /** const/if/return statements → one Dafny expression. */
+  private fnBody(stmts: readonly ts.Statement[], c: Ctx, owner: ts.Node): string {
+    const [s, ...rest] = stmts;
+    if (!s) throw new Unsupported(owner, "not all code paths return a value");
+    if (ts.isBlock(s)) return this.fnBody([...s.statements, ...rest], c, owner);
+    if (ts.isVariableStatement(s)) {
+      const lets = s.declarationList.declarations.map((d) => this.mark(d, `var ${this.varDecl(d, c)};`));
+      return lets.join("\n") + "\n" + this.fnBody(rest, c, owner);
+    }
+    if (ts.isExpressionStatement(s)) {
+      const arg = this.oneArg(s.expression as ts.CallExpression);
+      return this.mark(s, `assert ${this.boolExpr(arg, { ...c, spec: true })};`) + "\n" + this.fnBody(rest, c, owner);
+    }
+    if (ts.isReturnStatement(s)) {
+      if (!s.expression) throw new Unsupported(s, "missing return value");
+      if (rest.length) throw new Unsupported(rest[0]!, "unreachable code after return");
+      return this.expr(s.expression, c);
+    }
+    if (ts.isIfStatement(s)) {
+      const branch = (b: readonly ts.Statement[]) => this.fnBody(this.alwaysExits(b) ? b : [...b, ...rest], c, owner);
+      const thenE = branch(this.asList(s.thenStatement));
+      const elseE = branch(s.elseStatement ? this.asList(s.elseStatement) : []);
+      return this.mark(s, `if ${this.boolExpr(s.expression, c)} then (\n${thenE}\n) else (\n${elseE}\n)`);
+    }
+    throw new Unsupported(s, "unsupported statement in a function");
+  }
+
+  // ---- method bodies ------------------------------------------------------
+
+  private stmts(list: readonly ts.Statement[], c: Ctx): string {
+    return list.map((s) => this.stmt(s, c)).join("");
+  }
+
+  private stmt(s: ts.Statement, c: Ctx): string {
+    return this.mark(s, this.stmtInner(s, c)) + "\n";
+  }
+
+  private stmtInner(s: ts.Statement, c: Ctx): string {
+    const call: Ctx = { ...c, allowMethodCall: true };
+    if (ts.isVariableStatement(s)) {
+      if (!(s.declarationList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const))) {
+        throw new Unsupported(s, "use `let` or `const`, not `var`");
+      }
+      return s.declarationList.declarations.map((d) => this.mark(d, `var ${this.varDecl(d, call)};`)).join("\n");
+    }
+    if (ts.isExpressionStatement(s)) return this.exprStatement(s.expression, c);
+    if (ts.isIfStatement(s)) {
+      const els = s.elseStatement ? ` else {\n${this.stmts(this.asList(s.elseStatement), c)}}` : "";
+      return `if ${this.boolExpr(s.expression, c)} {\n${this.stmts(this.asList(s.thenStatement), c)}}${els}`;
+    }
+    if (ts.isWhileStatement(s)) {
+      const { clauses, body } = this.loopBody(s.statement, c);
+      return `while ${this.boolExpr(s.expression, c)}\n${clauses}{\n${this.stmts(body, c)}}`;
+    }
+    if (ts.isForStatement(s)) return this.forLoop(s, c);
+    if (ts.isReturnStatement(s)) {
+      if (c.fn.isVoid) {
+        if (s.expression) throw new Unsupported(s, "a void function cannot return a value");
+        return "return;";
+      }
+      if (!s.expression) throw new Unsupported(s, "missing return value");
+      return `${RESULT} := ${this.expr(s.expression, call)};\nreturn;`;
+    }
+    if (ts.isThrowStatement(s)) {
+      // As in SPARK: a `throw` is allowed only if it is proved unreachable.
+      return "assert false;";
+    }
+    if (ts.isBreakStatement(s)) {
+      if (s.label) throw new Unsupported(s, "labelled break is not supported");
+      return "break;";
+    }
+    if (ts.isBlock(s)) return `{\n${this.stmts(s.statements, c)}}`;
+    if (ts.isEmptyStatement(s)) return "";
+    if (ts.isContinueStatement(s)) throw new Unsupported(s, "`continue` is not supported yet");
+    throw new Unsupported(s, `\`${ts.SyntaxKind[s.kind]}\` is not in the verified subset`);
+  }
+
+  private varDecl(d: ts.VariableDeclaration, c: Ctx): string {
+    if (!ts.isIdentifier(d.name)) throw new Unsupported(d, "destructuring is not supported");
+    if (!d.initializer) throw new Unsupported(d, "variables must be initialized");
+    const t = d.type ? this.type(d.type) : this.inferredType(d.initializer, d);
+    return `${dafnyName(d.name.text)}${t ? `: ${t}` : ""} := ${this.expr(d.initializer, c)}`;
+  }
+
+  /** Unannotated numbers are plain `int`, as in TS (not the initializer's range). */
+  private inferredType(init: ts.Expression, at: ts.Node): string {
+    const t = this.checker.getTypeAtLocation(init);
+    if (this.isNumberish(t)) return "int";
+    if (this.isBoolish(t)) return "bool";
+    if (this.checker.isArrayType(t)) return "";
+    throw new Unsupported(at, `type \`${this.checker.typeToString(t)}\` is not in the verified subset`);
+  }
+
+  private exprStatement(e: ts.Expression, c: Ctx): string {
+    const lib = this.libCall(e);
+    if (lib === "assert") {
+      return `assert ${this.boolExpr(this.oneArg(e as ts.CallExpression), { ...c, spec: true })};`;
+    }
+    if (lib === "requires" || lib === "ensures") throw new Unsupported(e, `${lib}(...) must come first in the function body`);
+    if (lib === "invariant" || lib === "decreases") throw new Unsupported(e, `${lib}(...) must come first in a loop body`);
+    if (ts.isCallExpression(e)) {
+      const fi = this.userFunction(e.expression);
+      const call = this.expr(e, { ...c, allowMethodCall: true });
+      if (fi?.isVoid) return `${call};`;
+      return `var ignored'${this.tempCounter++} := ${call};`;
+    }
+    if (ts.isBinaryExpression(e)) {
+      const ops: Partial<Record<ts.SyntaxKind, string>> = {
+        [ts.SyntaxKind.PlusEqualsToken]: "TSV_Add",
+        [ts.SyntaxKind.MinusEqualsToken]: "TSV_Sub",
+        [ts.SyntaxKind.AsteriskEqualsToken]: "TSV_Mul",
+        [ts.SyntaxKind.SlashEqualsToken]: "TSV_Div",
+        [ts.SyntaxKind.PercentEqualsToken]: "TSV_Mod",
+      };
+      const target = this.assignTarget(e.left);
+      if (e.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        return `${target} := ${this.expr(e.right, { ...c, allowMethodCall: true })};`;
+      }
+      const f = ops[e.operatorToken.kind];
+      if (f) return `${target} := ${this.mark(e, `${f}(${target}, ${this.expr(e.right, c)})`)};`;
+    }
+    if ((ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) &&
+        (e.operator === ts.SyntaxKind.PlusPlusToken || e.operator === ts.SyntaxKind.MinusMinusToken)) {
+      const target = this.assignTarget(e.operand);
+      const f = e.operator === ts.SyntaxKind.PlusPlusToken ? "TSV_Add" : "TSV_Sub";
+      return `${target} := ${this.mark(e, `${f}(${target}, 1)`)};`;
+    }
+    throw new Unsupported(e, "this statement is not in the verified subset");
+  }
+
+  private assignTarget(e: ts.Expression): string {
+    if (!ts.isIdentifier(e)) throw new Unsupported(e, "only local variables can be assigned (arrays are readonly)");
+    return dafnyName(e.text);
+  }
+
+  private loopBody(body: ts.Statement, c: Ctx): { clauses: string; body: ts.Statement[] } {
+    const stmts = [...this.asList(body)];
+    const clauses: string[] = [];
+    const spec: Ctx = { ...c, spec: true };
+    while (stmts.length) {
+      const s = stmts[0]!;
+      if (!ts.isExpressionStatement(s)) break;
+      const lib = this.libCall(s.expression);
+      if (lib !== "invariant" && lib !== "decreases") break;
+      const call = s.expression as ts.CallExpression;
+      clauses.push(
+        this.mark(
+          s,
+          lib === "invariant"
+            ? `  invariant ${this.boolExpr(this.oneArg(call), spec)}`
+            : `  decreases ${call.arguments.map((a) => this.expr(a, spec)).join(", ")}`,
+        ) + "\n",
+      );
+      stmts.shift();
+    }
+    return { clauses: clauses.join(""), body: stmts };
+  }
+
+  /** `for (init; cond; incr) body` → `{ init; while cond { body; incr } }`. */
+  private forLoop(s: ts.ForStatement, c: Ctx): string {
+    let init = "";
+    if (s.initializer) {
+      if (!ts.isVariableDeclarationList(s.initializer) || !(s.initializer.flags & ts.NodeFlags.Let)) {
+        throw new Unsupported(s.initializer, "for-loop initializer must be `let i = ...`");
+      }
+      init = s.initializer.declarations.map((d) => this.mark(d, `var ${this.varDecl(d, c)};`)).join("\n") + "\n";
+    }
+    if (!s.condition) throw new Unsupported(s, "for-loop needs a condition");
+    const incr = s.incrementor ? this.mark(s.incrementor, this.exprStatement(s.incrementor, c)) + "\n" : "";
+    const { clauses, body } = this.loopBody(s.statement, c);
+    return `{\n${init}while ${this.boolExpr(s.condition, c)}\n${clauses}{\n${this.stmts(body, c)}${incr}}\n}`;
+  }
+
+  // ---- expressions --------------------------------------------------------
+
+  private isNumberish(t: ts.Type): boolean {
+    if (t.flags & ts.TypeFlags.NumberLike) return true;
+    if (t.isIntersection()) return t.types.some((x) => this.isNumberish(x));
+    if (t.isUnion()) return t.types.every((x) => this.isNumberish(x));
+    return false;
+  }
+
+  private isBoolish(t: ts.Type): boolean {
+    if (t.flags & ts.TypeFlags.BooleanLike) return true;
+    if (t.isUnion()) return t.types.every((x) => this.isBoolish(x));
+    return false;
+  }
+
+  private typeOf(e: ts.Expression): ts.Type {
+    return this.checker.getTypeAtLocation(e);
+  }
+
+  private boolExpr(e: ts.Expression, c: Ctx): string {
+    if (!this.isBoolish(this.typeOf(e))) {
+      throw new Unsupported(e, "condition must be a boolean (no truthiness: write an explicit comparison)");
+    }
+    return this.expr(e, c);
+  }
+
+  private intExpr(e: ts.Expression, c: Ctx): string {
+    if (!this.isNumberish(this.typeOf(e))) throw new Unsupported(e, "expected an integer");
+    return this.expr(e, c);
+  }
+
+  private expr(e: ts.Expression, c: Ctx): string {
+    return this.mark(e, this.exprInner(e, c));
+  }
+
+  private exprInner(e: ts.Expression, c: Ctx): string {
+    const inner: Ctx = { ...c, allowMethodCall: false };
+    if (ts.isParenthesizedExpression(e)) return `(${this.expr(e.expression, c)})`;
+    if (ts.isNumericLiteral(e)) {
+      const v = Number(e.text);
+      if (!Number.isSafeInteger(v)) throw new Unsupported(e, "only safe integer literals are supported");
+      return String(v);
+    }
+    if (e.kind === ts.SyntaxKind.TrueKeyword) return "true";
+    if (e.kind === ts.SyntaxKind.FalseKeyword) return "false";
+    if (ts.isIdentifier(e)) return this.identifier(e, c);
+    if (ts.isPrefixUnaryExpression(e)) {
+      if (e.operator === ts.SyntaxKind.MinusToken) return `(-${this.intExpr(e.operand, inner)})`;
+      if (e.operator === ts.SyntaxKind.ExclamationToken) return `!${this.boolExpr(e.operand, inner)}`;
+      throw new Unsupported(e, "`++`/`--` are only allowed as statements");
+    }
+    if (ts.isBinaryExpression(e)) return this.binary(e, inner);
+    if (ts.isConditionalExpression(e)) {
+      return `(if ${this.boolExpr(e.condition, inner)} then ${this.expr(e.whenTrue, inner)} else ${this.expr(e.whenFalse, inner)})`;
+    }
+    if (ts.isPropertyAccessExpression(e)) {
+      if (e.name.text === "length" && this.checker.isArrayType(this.typeOf(e.expression))) {
+        return `|${this.expr(e.expression, inner)}|`;
+      }
+      throw new Unsupported(e, `\`${e.getText(this.sf)}\` is not in the verified subset`);
+    }
+    if (ts.isElementAccessExpression(e)) {
+      if (!this.checker.isArrayType(this.typeOf(e.expression))) {
+        throw new Unsupported(e, "indexing is only supported on arrays");
+      }
+      return `(${this.expr(e.expression, inner)})[${this.intExpr(e.argumentExpression, inner)}]`;
+    }
+    if (ts.isAsExpression(e)) {
+      if (ts.isTypeReferenceNode(e.type) && e.type.typeName.getText(this.sf) === "const") {
+        throw new Unsupported(e, "`as const` is not supported");
+      }
+      const t = this.type(e.type);
+      if (!t.startsWith("Int_") && !this.aliases.has(e.type.getText(this.sf))) {
+        throw new Unsupported(e, "`as` is only allowed to Int types (the verifier proves the range)");
+      }
+      return `(${this.intExpr(e.expression, inner)} as ${t})`;
+    }
+    if (ts.isCallExpression(e)) return this.call(e, c);
+    if (ts.isNonNullExpression(e)) throw new Unsupported(e, "`!` non-null assertions are not allowed");
+    throw new Unsupported(e, `\`${ts.SyntaxKind[e.kind]}\` is not in the verified subset`);
+  }
+
+  private identifier(e: ts.Identifier, c: Ctx): string {
+    const renamed = c.rename.get(e.text);
+    if (renamed) return renamed;
+    const decl = this.checker.getSymbolAtLocation(e)?.valueDeclaration;
+    if (!decl || !(ts.isParameter(decl) || ts.isVariableDeclaration(decl))) {
+      throw new Unsupported(e, `\`${e.text}\` is not in the verified subset`);
+    }
+    if (decl.getSourceFile() !== this.sf) {
+      throw new Unsupported(e, "names from other modules are not supported by the prototype");
+    }
+    return dafnyName(e.text);
+  }
+
+  private binary(e: ts.BinaryExpression, c: Ctx): string {
+    const K = ts.SyntaxKind;
+    const op = e.operatorToken.kind;
+    const arith: Partial<Record<ts.SyntaxKind, [string, string]>> = {
+      [K.PlusToken]: ["TSV_Add", "+"],
+      [K.MinusToken]: ["TSV_Sub", "-"],
+      [K.AsteriskToken]: ["TSV_Mul", "*"],
+    };
+    const a = arith[op];
+    if (a) {
+      const l = this.intExpr(e.left, c);
+      const r = this.intExpr(e.right, c);
+      // Specs are exact math (like SPARK's overflow-eliminated mode for assertions).
+      return c.spec ? `(${l} ${a[1]} ${r})` : `${a[0]}(${l}, ${r})`;
+    }
+    if (op === K.SlashToken) {
+      if (c.spec) throw new Unsupported(e, "use Math.floor(a / b) for division in contracts");
+      return `TSV_Div(${this.intExpr(e.left, c)}, ${this.intExpr(e.right, c)})`;
+    }
+    if (op === K.PercentToken) return `TSV_Mod(${this.intExpr(e.left, c)}, ${this.intExpr(e.right, c)})`;
+    const cmp: Partial<Record<ts.SyntaxKind, string>> = {
+      [K.LessThanToken]: "<",
+      [K.LessThanEqualsToken]: "<=",
+      [K.GreaterThanToken]: ">",
+      [K.GreaterThanEqualsToken]: ">=",
+    };
+    if (cmp[op]) return `(${this.intExpr(e.left, c)} ${cmp[op]} ${this.intExpr(e.right, c)})`;
+    if (op === K.EqualsEqualsEqualsToken || op === K.ExclamationEqualsEqualsToken) {
+      const lt = this.typeOf(e.left);
+      const rt = this.typeOf(e.right);
+      const prim = (t: ts.Type) => this.isNumberish(t) || this.isBoolish(t);
+      // Dafny compares sequences by value, JS compares arrays by reference.
+      if (!prim(lt) || !prim(rt)) throw new Unsupported(e, "`===` is only supported on integers and booleans");
+      const dop = op === K.EqualsEqualsEqualsToken ? "==" : "!=";
+      return `(${this.expr(e.left, c)} ${dop} ${this.expr(e.right, c)})`;
+    }
+    if (op === K.EqualsEqualsToken || op === K.ExclamationEqualsToken) {
+      throw new Unsupported(e.operatorToken, "use `===` / `!==`");
+    }
+    if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) {
+      const dop = op === K.AmpersandAmpersandToken ? "&&" : "||";
+      return `(${this.boolExpr(e.left, c)} ${dop} ${this.boolExpr(e.right, c)})`;
+    }
+    if (op >= K.FirstAssignment && op <= K.LastAssignment) throw new Unsupported(e, "assignments are only allowed as statements");
+    throw new Unsupported(e.operatorToken, `operator \`${e.operatorToken.getText(this.sf)}\` is not supported yet`);
+  }
+
+  private call(e: ts.CallExpression, c: Ctx): string {
+    const inner: Ctx = { ...c, allowMethodCall: false };
+    const callee = e.expression;
+    const lib = this.libCall(e);
+    if (lib === "forall" || lib === "exists") {
+      if (!c.spec) throw new Unsupported(e, `${lib}(...) is only allowed in contracts`);
+      const fn = this.oneArg(e);
+      if (!ts.isArrowFunction(fn) || ts.isBlock(fn.body) || fn.parameters.length === 0) {
+        throw new Unsupported(fn, `${lib} takes an arrow function: ${lib}((k: number) => condition)`);
+      }
+      const bound = fn.parameters.map((p) => {
+        if (!ts.isIdentifier(p.name)) throw new Unsupported(p, "unsupported parameter");
+        const t = !p.type || p.type.kind === ts.SyntaxKind.NumberKeyword ? "int" : this.type(p.type);
+        return `${dafnyName(p.name.text)}: ${t}`;
+      });
+      return `(${lib} ${bound.join(", ")} :: ${this.boolExpr(fn.body, inner)})`;
+    }
+    if (lib === "implies") {
+      if (!c.spec) throw new Unsupported(e, "implies(...) is only allowed in contracts");
+      const [a, b] = e.arguments;
+      if (!a || !b || e.arguments.length !== 2) throw new Unsupported(e, "implies takes two arguments");
+      return `(${this.boolExpr(a, inner)} ==> ${this.boolExpr(b, inner)})`;
+    }
+    if (lib) throw new Unsupported(e, `${lib}(...) is only allowed as a statement`);
+
+    const fi = this.userFunction(callee);
+    if (fi) {
+      if (fi.mode === "method") {
+        if (c.spec) {
+          throw new Unsupported(e, `${fi.decl.name!.text} has loops or mutation, so it can't be used in a contract`);
+        }
+        if (!c.allowMethodCall) {
+          throw new Unsupported(e, `call ${fi.decl.name!.text}(...) as its own statement: \`const x = ${fi.decl.name!.text}(...)\``);
+        }
+      }
+      return `${fi.name}(${e.arguments.map((a) => this.expr(a, inner)).join(", ")})`;
+    }
+
+    if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Math") {
+      const name = callee.name.text;
+      const args = e.arguments;
+      if (name === "floor" && args.length === 1) {
+        let arg = args[0]!;
+        while (ts.isParenthesizedExpression(arg)) arg = arg.expression;
+        if (ts.isBinaryExpression(arg) && arg.operatorToken.kind === ts.SyntaxKind.SlashToken) {
+          return this.mark(arg, `TSV_FloorDiv(${this.intExpr(arg.left, inner)}, ${this.intExpr(arg.right, inner)})`);
+        }
+        return this.intExpr(arg, inner); // floor of an integer is itself
+      }
+      if (name === "abs" && args.length === 1) return `TSV_Abs(${this.intExpr(args[0]!, inner)})`;
+      if ((name === "min" || name === "max") && args.length === 2) {
+        const f = name === "min" ? "TSV_Min" : "TSV_Max";
+        return `${f}(${this.intExpr(args[0]!, inner)}, ${this.intExpr(args[1]!, inner)})`;
+      }
+    }
+    throw new Unsupported(
+      e,
+      `call to \`${callee.getText(this.sf)}\` is not in the verified subset (no spec for it)`,
+    );
+  }
+}

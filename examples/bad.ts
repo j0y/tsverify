@@ -1,0 +1,48 @@
+// Deliberate bugs. Each one is marked with an `expect:` comment holding part of
+// the error the verifier must report on that line; no other line may get one.
+import { type Int, type Nat, type SafeInt, ensures, requires } from "tsverify";
+
+export type Percent = Int<0, 100>;
+export type Cents = Int<-10_000_000_000, 10_000_000_000>;
+export type Celsius = Int<-90, 60>;
+
+export function avgFraction(a: Percent, b: Percent): Percent {
+  return (a + b) / 2; // expect: fraction
+}
+
+export function getUnchecked(xs: readonly Percent[], i: Nat): Percent {
+  return xs[i]; // expect: index may be out of range
+}
+
+export function bump(p: Percent): Percent {
+  return p + 1; // expect: outside Percent (Int<0, 100>)
+}
+
+export function sumUnbounded(xs: readonly Cents[]): Nat {
+  let total = 0;
+  for (let i = 0; i < xs.length; i++) {
+    total += xs[i]; // expect: safe integer range
+  }
+  return total; // expect: outside Nat (Int<0, 9007199254740991>)
+}
+
+export function divide(a: Cents, b: Int<-1000, 1000>): Cents {
+  if (b === 0) throw new RangeError("division by zero"); // expect: `throw` may be reachable
+  return Math.floor(a / b); // expect: divisor may be zero or negative
+}
+
+export function clampWrong(x: SafeInt, lo: Celsius, hi: Celsius): SafeInt {
+  requires(lo <= hi);
+  ensures((r: SafeInt) => lo <= r && r <= hi);
+  if (x < lo) return lo;
+  return x; // expect: postcondition
+}
+
+export function first(xs: readonly Percent[]): Percent {
+  return getChecked(xs, 0); // expect: precondition of the called function
+}
+
+function getChecked(xs: readonly Percent[], i: Nat): Percent {
+  requires(i < xs.length);
+  return xs[i];
+}
