@@ -68,3 +68,14 @@ export function alwaysSome(xs: readonly Percent[]): Percent | undefined {
   ensures((r: Percent | undefined) => r !== undefined);
   return maybeFirst(xs); // expect: postcondition
 }
+
+export type Slot = { readonly hour: Int<0, 23>; readonly booked: boolean };
+
+export function later(s: Slot): Slot {
+  return { ...s, hour: (s.hour + 1) as Int<0, 23> }; // expect: outside Int<0, 23>
+}
+
+export function book(s: Slot): Slot {
+  ensures((r: Slot) => r.hour === s.hour + 1);
+  return { hour: s.hour, booked: true }; // expect: postcondition
+}

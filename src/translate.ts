@@ -3,7 +3,7 @@
 //
 // Soundness rests on this file: each construct is translated only if the
 // Dafny model matches JS semantics exactly for the values the subset allows
-// (integers within ±(2^53 − 1), booleans, readonly arrays).
+// (integers within ±(2^53 − 1), booleans, readonly arrays, readonly records).
 
 import ts from "typescript";
 
@@ -191,6 +191,16 @@ interface FnInfo {
   exported: boolean;
 }
 
+/** A named readonly record type: `type R = { readonly a: A; ... }` or an interface. */
+interface RecordInfo {
+  /** Dafny datatype name. */
+  name: string;
+  /** Dafny constructor name; `'` keeps it apart from every user name. */
+  ctor: string;
+  tsName: string;
+  fields: { ts: string; dafny: string; type: ts.Type }[];
+}
+
 interface Ctx {
   spec: boolean;
   /** TS name → Dafny name (ensures' result parameter). */
@@ -210,6 +220,8 @@ export class Translator {
   private libImports = new Map<string, string>();
   private tempCounter = 0;
   private exportedNames = new Set<string>();
+  /** Record types by declaration: the alias or interface, and its type literal. */
+  private records = new Map<ts.Node, RecordInfo>();
 
   private readonly sf: ts.SourceFile;
   private readonly checker: ts.TypeChecker;
@@ -227,6 +239,7 @@ export class Translator {
       this.guard(() => {
         if (ts.isImportDeclaration(st)) return this.collectImport(st);
         if (ts.isTypeAliasDeclaration(st)) return chunks.push(this.typeAlias(st));
+        if (ts.isInterfaceDeclaration(st)) return chunks.push(this.recordDecl(st, st.members));
         if (ts.isFunctionDeclaration(st)) return this.collectFunction(st);
         if (ts.isVariableStatement(st)) return;
         if (ts.isExportDeclaration(st)) {
@@ -307,7 +320,10 @@ export class Translator {
 
   private typeAlias(st: ts.TypeAliasDeclaration): string {
     if (st.typeParameters) throw new Unsupported(st, "generic type aliases are not supported");
+    if (ts.isTypeLiteralNode(st.type)) return this.recordDecl(st, st.type.members);
     const target = this.type(st.type);
+    const rec = this.recordOf(this.checker.getTypeFromTypeNode(st.type));
+    if (rec) this.records.set(st, rec);
     const name = dafnyName(st.name.text);
     this.aliases.set(st.name.text, name);
     if (target.startsWith("TSV_Option<") || this.optionalAliases.has(target)) this.optionalAliases.add(name);
@@ -315,6 +331,85 @@ export class Translator {
     // Dafny reports the expanded type, so name the aliases next to the range.
     if (target.startsWith("Int_")) this.nameInt(target, st.name.text);
     return this.mark(st, `type ${name} = ${target}`);
+  }
+
+  /**
+   * `type R = { readonly a: A; ... }` or `interface R { readonly a: A; ... }`
+   * becomes a Dafny datatype. Records are named and declared before use, so
+   * they can't be recursive: a recursive type would admit a cyclic object
+   * from an unverified caller, and a loop walking it would never end.
+   */
+  private recordDecl(
+    st: ts.TypeAliasDeclaration | ts.InterfaceDeclaration,
+    members: ts.NodeArray<ts.TypeElement>,
+  ): string {
+    if (st.typeParameters) throw new Unsupported(st, "generic record types are not supported");
+    if (ts.isInterfaceDeclaration(st) && st.heritageClauses) {
+      throw new Unsupported(st, "`extends` is not supported: list the fields");
+    }
+    const tsName = st.name.text;
+    const name = dafnyName(tsName);
+    const info: RecordInfo = { name, ctor: `Mk'${name}`, tsName, fields: [] };
+    const fields: string[] = [];
+    for (const m of members) {
+      if (!ts.isPropertySignature(m) || !ts.isIdentifier(m.name) || !m.type) {
+        throw new Unsupported(m, "records may only have fields: `readonly name: Type`");
+      }
+      if (!m.modifiers?.some((x) => x.kind === ts.SyntaxKind.ReadonlyKeyword)) {
+        throw new Unsupported(m, "record fields must be `readonly`");
+      }
+      if (m.questionToken) throw new Unsupported(m, "optional fields (`?:`) are not supported: use `readonly name: T | undefined`");
+      const self = (n: ts.Node): boolean =>
+        (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && n.typeName.text === tsName) || !!ts.forEachChild(n, self);
+      if (self(m.type)) {
+        throw new Unsupported(m.type, "recursive records are not in the subset: an unverified caller could pass a cycle");
+      }
+      const field = dafnyName(m.name.text);
+      fields.push(`${field}: ${this.type(m.type)}`);
+      info.fields.push({ ts: m.name.text, dafny: field, type: this.checker.getTypeFromTypeNode(m.type) });
+    }
+    if (info.fields.length === 0) throw new Unsupported(st, "a record needs at least one field");
+    this.records.set(st, info);
+    if (ts.isTypeAliasDeclaration(st)) this.records.set(st.type, info);
+    this.aliases.set(tsName, name);
+    this.typeNames.set(name, tsName);
+    return this.mark(st, `datatype ${name} = ${info.ctor}(${fields.join(", ")})`);
+  }
+
+  /** The record a TS type stands for, if it is one of this file's records. */
+  private recordOf(t: ts.Type): RecordInfo | undefined {
+    for (const sym of [t.aliasSymbol, t.getSymbol()]) {
+      for (const d of sym?.declarations ?? []) {
+        const r = this.records.get(d);
+        if (r) return r;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Which record a value of type `t` holds, through `T | undefined` and
+   * arrays: "" for no record. TS is structural (a record with more fields, or
+   * another record of the same shape, fits) but Dafny datatypes are not, so a
+   * value may only flow into the same record type.
+   */
+  private recordShape(t: ts.Type, at: ts.Node): string {
+    if (t.isUnion()) {
+      const shapes = new Set(t.types.filter((x) => !(x.flags & ts.TypeFlags.Undefined)).map((x) => this.recordShape(x, at)));
+      if (shapes.size > 1) throw new Unsupported(at, "a value here may be one of several record types, which is not supported");
+      return [...shapes][0] ?? "";
+    }
+    if (this.checker.isArrayType(t)) {
+      const el = this.checker.getTypeArguments(t as ts.TypeReference)[0];
+      const inner = el ? this.recordShape(el, at) : "";
+      return inner && `${inner}[]`;
+    }
+    const r = this.recordOf(t);
+    if (r) return r.tsName;
+    if (t.flags & ts.TypeFlags.Object && !t.isIntersection() && t.getProperties().length > 0 && !t.getCallSignatures().length) {
+      throw new Unsupported(at, `\`${this.checker.typeToString(t)}\` is not one of this file's record types: name it, \`type R = { readonly ... }\``);
+    }
+    return "";
   }
 
   private intType(node: ts.Node, lo: number, hi: number): string {
@@ -378,6 +473,9 @@ export class Translator {
     }
     if (ts.isArrayTypeNode(node)) {
       throw new Unsupported(node, "mutable arrays are not in the subset yet; use `readonly T[]`");
+    }
+    if (ts.isTypeLiteralNode(node)) {
+      throw new Unsupported(node, "name the record type: `type R = { readonly ... }`");
     }
     if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
       const name = node.typeName.text;
@@ -740,6 +838,12 @@ export class Translator {
     if (this.isNumberish(t)) return "int";
     if (this.isBoolish(t)) return "bool";
     if (this.checker.isArrayType(t)) return "";
+    if (ts.isObjectLiteralExpression(init)) throw new Unsupported(init, "give the record a type: `const r: R = { ... }`");
+    const shape = this.recordShape(t, init);
+    if (shape && !shape.endsWith("[]")) {
+      const name = this.aliases.get(shape)!;
+      return this.isOptional(t) ? `TSV_Option<${name}>` : name;
+    }
     throw new Unsupported(at, `type \`${this.checker.typeToString(t)}\` is not in the verified subset`);
   }
 
@@ -866,8 +970,13 @@ export class Translator {
   /** Declared (not narrowed) type of a variable, parameter or ensures result. */
   private declaredTypeOfName(e: ts.Expression): ts.Type | undefined {
     while (ts.isParenthesizedExpression(e)) e = e.expression;
+    const field = this.recordField(e);
+    if (field) {
+      const sym = this.checker.getSymbolAtLocation(field.name);
+      return sym ? this.checker.getTypeOfSymbol(sym) : undefined;
+    }
     if (!ts.isIdentifier(e) || this.isUndefinedLiteral(e)) return undefined;
-    const sym = this.checker.getSymbolAtLocation(e);
+    const sym = this.symbolOf(e);
     return sym ? this.checker.getTypeOfSymbol(sym) : undefined;
   }
 
@@ -875,10 +984,31 @@ export class Translator {
     return d.type ? this.checker.getTypeFromTypeNode(d.type) : undefined;
   }
 
+  /** `r.f` on one of this file's records. */
+  private recordField(e: ts.Expression): ts.PropertyAccessExpression | undefined {
+    return ts.isPropertyAccessExpression(e) && !this.checker.isArrayType(this.typeOf(e.expression)) &&
+      this.recordOf(this.typeOf(e.expression)) ? e : undefined;
+  }
+
+  /** `r.f` as Dafny, without unwrapping a \`T | undefined\` field. */
+  private rawField(e: ts.PropertyAccessExpression, c: Ctx): string {
+    const rec = this.recordOf(this.typeOf(e.expression))!;
+    const f = rec.fields.find((x) => x.ts === e.name.text);
+    if (!f) throw new Unsupported(e.name, `\`${rec.tsName}\` has no field \`${e.name.text}\``);
+    return `(${this.expr(e.expression, { ...c, allowMethodCall: false })}).${f.dafny}`;
+  }
+
   /** Wraps a plain value going into a `T | undefined` slot: v becomes TSV_Some(v). */
   private coerce(d: string, src: ts.Expression, target: ts.Type | undefined): string {
     if (!target) return d;
     const s = this.typeOf(src);
+    const want = this.recordShape(target, src);
+    // Literals take their type from the slot; their parts are checked one by one.
+    const literal = this.isUndefinedLiteral(src) || ts.isObjectLiteralExpression(src) || ts.isArrayLiteralExpression(src);
+    const got = literal ? want : this.recordShape(s, src);
+    if (want !== got) {
+      throw new Unsupported(src, `a \`${got || this.checker.typeToString(s)}\` can't be used as a \`${want || this.checker.typeToString(target)}\`: build a new value of that type`);
+    }
     const elem = (t: ts.Type) =>
       this.checker.isArrayType(t) ? this.checker.getTypeArguments(t as ts.TypeReference)[0] : undefined;
     const te = elem(target);
@@ -895,6 +1025,8 @@ export class Translator {
     while (ts.isParenthesizedExpression(e)) e = e.expression;
     if (this.isUndefinedLiteral(e)) return "TSV_None";
     if (ts.isIdentifier(e) && this.isOptional(this.declaredTypeOfName(e))) return this.mark(e, this.rawIdentifier(e, c));
+    const field = this.recordField(e);
+    if (field && this.isOptional(this.declaredTypeOfName(e))) return this.mark(e, this.rawField(field, c));
     const t = this.typeOf(e);
     if (this.isOptional(t) || t.flags & ts.TypeFlags.Undefined) return this.expr(e, c);
     return `TSV_Some(${this.expr(e, c)})`;
@@ -940,8 +1072,18 @@ export class Translator {
       return `(if ${this.boolExpr(e.condition, inner)} then ${yes} else ${no})`;
     }
     if (ts.isPropertyAccessExpression(e)) {
+      if (e.questionDotToken) throw new Unsupported(e, "`?.` is not supported: check for `undefined` first");
       if (e.name.text === "length" && this.checker.isArrayType(this.typeOf(e.expression))) {
         return `|${this.expr(e.expression, inner)}|`;
+      }
+      if (this.recordField(e)) {
+        // Narrowed by TS (`if (r.f !== undefined)`): read the value, as for variables.
+        const t = this.typeOf(e);
+        const raw = this.rawField(e, inner);
+        if (this.isOptional(this.declaredTypeOfName(e)) && !this.isOptional(t) && !(t.flags & ts.TypeFlags.Undefined)) {
+          return `${raw}.TSV_value`;
+        }
+        return raw;
       }
       throw new Unsupported(e, `\`${e.getText(this.sf)}\` is not in the verified subset`);
     }
@@ -973,8 +1115,49 @@ export class Translator {
       const elem = this.checker.isArrayType(arr) ? this.checker.getTypeArguments(arr as ts.TypeReference)[0] : undefined;
       return `[${e.elements.map((el) => this.coerce(this.expr(el, inner), el, elem)).join(", ")}]`;
     }
+    if (ts.isObjectLiteralExpression(e)) return this.recordLiteral(e, inner);
     if (ts.isNonNullExpression(e)) throw new Unsupported(e, "`!` non-null assertions are not allowed");
     throw new Unsupported(e, `\`${ts.SyntaxKind[e.kind]}\` is not in the verified subset`);
+  }
+
+  /**
+   * `{ a: x, b }` builds a record; `{ ...r, b: y }` copies `r` with `b`
+   * replaced, which is Dafny's `r.(b := y)`. The record type comes from
+   * context (an annotation, a parameter or a return type).
+   */
+  private recordLiteral(e: ts.ObjectLiteralExpression, c: Ctx): string {
+    const ctx = this.checker.getContextualType(e);
+    const shape = ctx ? this.recordShape(ctx, e) : "";
+    if (!shape || shape.endsWith("[]")) throw new Unsupported(e, "give the record a type: `const r: R = { ... }`");
+    const rec = [...this.records.values()].find((r) => r.tsName === shape)!;
+    let base: string | undefined;
+    const set = new Map<string, string>();
+    e.properties.forEach((p, i) => {
+      if (ts.isSpreadAssignment(p)) {
+        if (i !== 0) throw new Unsupported(p, "a spread must come first: `{ ...r, field: value }`");
+        const got = this.recordShape(this.typeOf(p.expression), p.expression);
+        if (got !== rec.tsName || this.isOptional(this.typeOf(p.expression))) {
+          throw new Unsupported(p.expression, `only a \`${rec.tsName}\` can be spread into a \`${rec.tsName}\``);
+        }
+        base = this.expr(p.expression, c);
+        return;
+      }
+      if (!(ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) || !ts.isIdentifier(p.name)) {
+        throw new Unsupported(p, "record literals may only have `name: value`, `name` and a leading `...r`");
+      }
+      const f = rec.fields.find((x) => x.ts === (p.name as ts.Identifier).text);
+      if (!f) throw new Unsupported(p, `\`${rec.tsName}\` has no field \`${p.name.text}\``);
+      if (set.has(f.dafny)) throw new Unsupported(p, `field \`${f.ts}\` is set twice`);
+      const v = ts.isPropertyAssignment(p) ? p.initializer : p.name;
+      set.set(f.dafny, this.mark(p, this.coerce(this.expr(v, c), v, f.type)));
+    });
+    if (base !== undefined) {
+      if (set.size === 0) return base;
+      return `(${base}).(${[...set].map(([k, v]) => `${k} := ${v}`).join(", ")})`;
+    }
+    const missing = rec.fields.filter((f) => !set.has(f.dafny));
+    if (missing.length) throw new Unsupported(e, `missing field \`${missing[0]!.ts}\``);
+    return `${rec.ctor}(${rec.fields.map((f) => set.get(f.dafny)).join(", ")})`;
   }
 
   private identifier(e: ts.Identifier, c: Ctx): string {
@@ -990,11 +1173,19 @@ export class Translator {
     return raw;
   }
 
+  /** The variable an identifier names; in `{ x }`, that is the variable `x`, not the field. */
+  private symbolOf(e: ts.Identifier): ts.Symbol | undefined {
+    if (ts.isShorthandPropertyAssignment(e.parent) && e.parent.name === e) {
+      return this.checker.getShorthandAssignmentValueSymbol(e.parent);
+    }
+    return this.checker.getSymbolAtLocation(e);
+  }
+
   /** The Dafny name of a variable, without unwrapping \`T | undefined\`. */
   private rawIdentifier(e: ts.Identifier, c: Ctx): string {
     const renamed = c.rename.get(e.text);
     if (renamed) return renamed;
-    const decl = this.checker.getSymbolAtLocation(e)?.valueDeclaration;
+    const decl = this.symbolOf(e)?.valueDeclaration;
     if (!decl || !(ts.isParameter(decl) || ts.isVariableDeclaration(decl))) {
       throw new Unsupported(e, `\`${e.text}\` is not in the verified subset`);
     }
@@ -1032,6 +1223,7 @@ export class Translator {
     };
     if (cmp[op]) return `(${this.intExpr(e.left, c)} ${cmp[op]} ${this.intExpr(e.right, c)})`;
     if (op === K.QuestionQuestionToken) {
+      this.recordShape(this.typeOf(e), e);
       const a = this.asOption(e.left, c);
       if (this.isOptional(this.typeOf(e))) return `(if (${a}).TSV_Some? then ${a} else ${this.asOption(e.right, c)})`;
       return `(if (${a}).TSV_Some? then (${a}).TSV_value else ${this.expr(e.right, c)})`;
@@ -1046,11 +1238,19 @@ export class Translator {
         const neg = op === K.ExclamationEqualsEqualsToken;
         const undef = this.isUndefinedLiteral(e.right) ? e.left : this.isUndefinedLiteral(e.left) ? e.right : undefined;
         if (undef) return `(${this.asOption(undef, c)}).${neg ? "TSV_Some?" : "TSV_None?"}`;
+        // Dafny compares by value, JS compares arrays and records by reference.
+        const base = (t: ts.Type) => (t.isUnion() ? t.types : [t]).filter((x) => !(x.flags & ts.TypeFlags.Undefined));
+        const prim = (t: ts.Type) => base(t).every((x) => this.isNumberish(x) || this.isBoolish(x));
+        if (!prim(lt) || !prim(rt)) {
+          throw new Unsupported(e, "`===` is only supported on integers, booleans and `undefined` (JS compares arrays and records by reference)");
+        }
         return `(${this.asOption(e.left, c)} ${neg ? "!=" : "=="} ${this.asOption(e.right, c)})`;
       }
       const prim = (t: ts.Type) => this.isNumberish(t) || this.isBoolish(t);
       // Dafny compares sequences by value, JS compares arrays by reference.
-      if (!prim(lt) || !prim(rt)) throw new Unsupported(e, "`===` is only supported on integers and booleans");
+      if (!prim(lt) || !prim(rt)) {
+        throw new Unsupported(e, "`===` is only supported on integers, booleans and `undefined` (JS compares arrays and records by reference)");
+      }
       const dop = op === K.EqualsEqualsEqualsToken ? "==" : "!=";
       return `(${this.expr(e.left, c)} ${dop} ${this.expr(e.right, c)})`;
     }

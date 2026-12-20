@@ -1,0 +1,56 @@
+// Readonly records: named `type R = { readonly ... }` (or an interface), built
+// with literals, copied with `{ ...r, field: value }`, read with `r.field`.
+import { type Int, type Nat, ensures, intRange, invariant } from "tsverify";
+
+export type Qty = Int<0, 1000>;
+export const Qty = intRange(0, 1000);
+export type Cents = Int<0, 100_000_000>;
+
+export type Item = {
+  readonly id: Nat;
+  readonly qty: Qty;
+  readonly price: Cents; // for the whole line
+};
+
+export interface Cart {
+  readonly items: readonly Item[];
+  readonly coupon: Int<0, 100> | undefined; // percent off
+  readonly locked: boolean;
+}
+
+export const EMPTY_CART: Cart = { items: [], coupon: undefined, locked: false };
+
+/** One more of an item; a full line stays full. */
+export function addOne(item: Item): Item {
+  ensures((r: Item) => r.id === item.id && r.price === item.price);
+  if (item.qty === 1000) return item;
+  return { ...item, qty: (item.qty + 1) as Qty };
+}
+
+/** The cart total, or `undefined` for carts too big to sum safely. */
+export function cartTotal(cart: Cart): Int<0, 1_000_000_000> | undefined {
+  if (cart.items.length > 10) return undefined;
+  let sum = 0;
+  for (let i = 0; i < cart.items.length; i++) {
+    invariant(0 <= i && i <= cart.items.length);
+    invariant(0 <= sum && sum <= 100_000_000 * i);
+    sum += cart.items[i].price;
+  }
+  if (cart.coupon !== undefined) sum = Math.floor((sum * (100 - cart.coupon)) / 100);
+  return sum as Int<0, 1_000_000_000>;
+}
+
+export function withCoupon(cart: Cart, percent: Int<0, 100>): Cart {
+  ensures((r: Cart) => r.items.length === cart.items.length);
+  if (cart.locked) return cart;
+  return { ...cart, coupon: percent };
+}
+
+export function discount(cart: Cart): Int<0, 100> {
+  return cart.coupon ?? (0 as Int<0, 100>);
+}
+
+export function makeItem(id: Nat, price: Cents): Item {
+  const item: Item = { id, qty: 1 as Qty, price };
+  return item;
+}

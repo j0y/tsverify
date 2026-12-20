@@ -68,3 +68,35 @@ export function measured(n: Nat): Nat {
   decreases(n); // expect: `decreases` on a function is for recursion
   return n;
 }
+
+export type Point = { readonly x: SafeInt; readonly y: SafeInt };
+export type Pair = { readonly x: SafeInt; readonly y: SafeInt };
+
+export type Loose = { x: SafeInt }; // expect: record fields must be `readonly`
+export type Maybe = { readonly x?: SafeInt }; // expect: optional fields (`?:`) are not supported
+export type Tree = { readonly kids: readonly Tree[] }; // expect: recursive records are not in the subset
+
+export function inline(p: { readonly x: SafeInt }): SafeInt { // expect: name the record type
+  return p.x;
+}
+
+export function samePoint(a: Point, b: Point): boolean {
+  return a === b; // expect: JS compares arrays and records by reference
+}
+
+export function sameMaybe(a: readonly Nat[] | undefined, b: readonly Nat[] | undefined): boolean {
+  return a === b; // expect: JS compares arrays and records by reference
+}
+
+export function asPair(p: Point): Pair {
+  return p; // expect: a `Point` can't be used as a `Pair`
+}
+
+export function untyped(): SafeInt {
+  const p = { x: 1 as SafeInt, y: 2 as SafeInt }; // expect: give the record a type
+  return p.x;
+}
+
+export function chained(p: Point | undefined): SafeInt | undefined {
+  return p?.x; // expect: `?.` is not supported
+}

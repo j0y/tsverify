@@ -22,6 +22,7 @@ import {
   splitEvenly,
   total,
 } from "../examples/ok.verified.ts";
+import { addOne, type Cart, cartTotal, discount, EMPTY_CART, type Item, makeItem, type Qty, withCoupon } from "../examples/records.verified.ts";
 
 interface Found {
   line: number;
@@ -53,7 +54,7 @@ function golden(file: string, got: Found[]): void {
 
 // ---- the prover -----------------------------------------------------------
 
-for (const file of ["examples/ok.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
+for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
   test(`prove ${file}`, () => golden(file, verifyFile(file).diagnostics));
 }
 
@@ -126,6 +127,20 @@ test("verified code runs as plain TypeScript", () => {
   assert.equal(lastOr(ps, 99 as Percent), 30);
   assert.equal(lastOr([], 99 as Percent), 99);
   assert.deepEqual([half, warmest, first, scoreAt(2), scoreAt(3)], [80, 0, 10, 30, undefined]);
+});
+
+test("verified records run as plain objects", () => {
+  const item = makeItem(7 as Nat, 250 as Item["price"]);
+  assert.deepEqual(item, { id: 7, qty: 1, price: 250 });
+  const more = addOne(item);
+  assert.deepEqual([more.qty, item.qty], [2, 1]); // a copy: the original is untouched
+  assert.equal(addOne({ ...item, qty: 1000 as Qty }).qty, 1000);
+  const cart: Cart = { items: [item, item], coupon: undefined, locked: false };
+  assert.equal(cartTotal(cart), 500);
+  assert.equal(cartTotal(withCoupon(cart, 10 as Int<0, 100>)), 450);
+  assert.equal(discount(EMPTY_CART), 0);
+  assert.equal(withCoupon({ ...cart, locked: true }, 50 as Int<0, 100>).coupon, undefined);
+  assert.equal(cartTotal({ ...cart, items: new Array<Item>(11).fill(item) }), undefined);
 });
 
 test("from and is never throw", () => {

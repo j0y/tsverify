@@ -116,14 +116,34 @@ overflow-eliminated mode.
 
 ## The subset
 Types: `Int<Lo, Hi>` with any safe-integer bounds (plus `SafeInt` and
-`Nat`), `boolean`, `readonly T[]`, and `T | undefined` of those (no other
-unions, no `null`). Statements: `const`/`let`, assignment, `+=` etc., `++`,
+`Nat`), `boolean`, `readonly T[]`, readonly records, and `T | undefined` of
+those (no other unions, no `null`). Statements: `const`/`let`, assignment, `+=` etc., `++`,
 `if`, `while`, `for`, `break`, `return` (also bare `return;` and falling off
 the end in a `T | undefined` function, as in JS), `throw`. Expressions:
 integer and array literals (no spreads or holes), `undefined`, arithmetic,
-comparisons, `=== undefined`, `??`, `as Int<…>`. Calls: functions in the same
+comparisons, `=== undefined`, `??`, `as Int<…>`, record literals and
+`r.field`. `===` only compares integers, booleans and `undefined`: JS compares
+arrays and records by reference. Calls: functions in the same
 file, `Math.floor/abs/min/max`. Anything else is reported as outside the
 subset.
+
+Records are named types whose fields are all `readonly`:
+
+```ts
+export type Item = { readonly id: Nat; readonly qty: Qty; readonly price: Cents };
+export interface Cart { readonly items: readonly Item[]; readonly coupon: Int<0, 100> | undefined }
+
+const item: Item = { id, qty: 1 as Qty, price };   // every field, in any order
+return { ...item, qty: (item.qty + 1) as Qty };     // a copy with `qty` replaced
+```
+
+A record literal needs its type from context (an annotation, a parameter or
+the return type), and a spread must come first. Not supported: optional fields
+(`x?:`; write `x: T | undefined`), inline record types, `extends`, generics,
+`?.`, destructuring, and recursive records, since an unverified caller could
+pass a cycle and a loop walking it would never end. TypeScript lets a record
+with extra fields, or another record of the same shape, stand in for a
+record; verified code may not, and must build a new value of the right type.
 
 No recursion, direct or mutual: Dafny can prove that recursion terminates,
 but not that it fits in the JS call stack, so a valid input could still
@@ -134,8 +154,8 @@ throw `RangeError: Maximum call stack size exceeded`. Use a loop.
 narrowing inside a `forall` arrow for a `let` variable that the loop
 reassigns; write `x ?? 0` there instead.
 
-Planned, in order: readonly records of `Int` and `boolean` fields, calls
-between verified files, strings.
+Planned, in order: tagged unions (`{ kind: "add"; … } | { kind: "clear" }`),
+calls between verified files, strings.
 
 ## Optional lint rules
 
@@ -203,6 +223,11 @@ unchecked indexing isn't caught.
   model matches JS semantics exactly. A translation bug is a soundness bug.
 - Dafny and its solver.
 - `tsc`: verified files must type-check; the translation reads their types.
+- Arguments are plain data. TypeScript accepts a class instance with getters,
+  or a Proxy, wherever a record or array is expected; a getter can throw or
+  change its answer, and `{ ...r }` doesn't copy getters. Passing one is the
+  caller breaking the contract, like `150 as Percent`.
+- The standard globals (`Math`, `Array.prototype`, …) aren't monkey-patched.
 
 ## Develop
 
