@@ -69,20 +69,49 @@ export function verifyFile(path: string, opts: { timeLimit?: number } = {}): Res
   const dir = mkdtempSync(join(tmpdir(), "tsverify-"));
   const dafnyFile = join(dir, "out.dfy");
   writeFileSync(dafnyFile, tr.dafny);
-  const run = spawnSync(
-    "dafny",
-    ["verify", "--verification-time-limit", String(opts.timeLimit ?? 20), dafnyFile],
-    { encoding: "utf8" },
-  );
-  if (run.error) {
-    throw new Error(`could not run dafny (${run.error.message}); run through \`mise exec --\` or activate mise`);
-  }
+  const run = runDafny(["verify", "--verification-time-limit", String(opts.timeLimit ?? 20), dafnyFile]);
   const output = run.stdout + run.stderr;
   const diagnostics = parseDafny(output, tr, diag);
   if (run.status !== 0 && diagnostics.length === 0) {
     throw new Error(`dafny failed without reporting a location:\n${output}`);
   }
   return { diagnostics, dafnyFile };
+}
+
+/** The Dafny version tsverify is tested against, fetched through mise when no `dafny` is installed. */
+export const DAFNY_VERSION = "4.11.0";
+const MISE_DAFNY = `github:dafny-lang/dafny@${DAFNY_VERSION}`;
+
+/**
+ * Runs Dafny, found in this order: `$DAFNY`, `dafny` on PATH, then
+ * `mise exec github:dafny-lang/dafny@<DAFNY_VERSION>` (mise downloads it once).
+ */
+function runDafny(args: string[]) {
+  const opts = { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 } as const;
+  const explicit = process.env["DAFNY"];
+  if (explicit) {
+    const run = spawnSync(explicit, args, opts);
+    if (run.error) throw new Error(`could not run $DAFNY (${explicit}): ${run.error.message}`);
+    return run;
+  }
+  const onPath = spawnSync("dafny", args, opts);
+  if (!isNotFound(onPath.error)) {
+    if (onPath.error) throw new Error(`could not run dafny: ${onPath.error.message}`);
+    return onPath;
+  }
+  const viaMise = spawnSync("mise", ["exec", MISE_DAFNY, "--", "dafny", ...args], opts);
+  if (isNotFound(viaMise.error)) {
+    throw new Error(
+      `dafny not found. Install mise (https://mise.jdx.dev) and tsverify fetches Dafny ${DAFNY_VERSION} itself, ` +
+        `or put dafny on PATH, or set $DAFNY to its path.`,
+    );
+  }
+  if (viaMise.error) throw new Error(`could not run dafny through mise: ${viaMise.error.message}`);
+  return viaMise;
+}
+
+function isNotFound(e: Error | undefined): boolean {
+  return (e as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 }
 
 interface DafnyEntry {

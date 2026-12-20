@@ -4,8 +4,29 @@ Proves that a subset of TypeScript cannot fail at runtime, SPARK-style.
 Contracts are plain function calls, so `tsc`, editors and bundlers work
 unchanged. Dafny is used only as the prover: the TS file runs as written.
 
+## Use it in a project
+
+```sh
+npm install -D github:<owner>/tsverify      # pin with #<tag or commit>
+npx tsverify src/file.ts
+```
+
+npm builds `dist/` on install (the `prepare` script). Verified code imports
+`tsverify` at runtime; everything it exports is a no-op, and its types
+ship as `.d.ts`.
+
+Dafny is found in this order:
+1. `$DAFNY`, if set;
+2. `dafny` on PATH;
+3. through mise: `mise exec github:dafny-lang/dafny@4.11.0`, which
+   downloads the tested Dafny version on first use. With mise installed
+   there is nothing to set up.
+
+## Develop
+
 ```sh
 mise install && mise run install
+mise run build                      # src/ → dist/ (tests import "tsverify" from dist/)
 mise run verify examples/ok.ts      # proves it
 mise run verify examples/bad.ts     # 9 deliberate bugs, reported at the TS line
 mise run test                       # tsc + golden tests

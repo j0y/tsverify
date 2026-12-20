@@ -10,8 +10,13 @@ run = "npm install"
 description = "Prove TS files free of runtime errors: mise run verify file.ts"
 run = "node src/cli.ts"
 
+[tasks.build]
+description = "Compile src/ to dist/ (JS + .d.ts), as installs from git or npm do"
+run = "npm run build"
+
 [tasks.typecheck]
 description = "Type-check the project with tsc"
+depends = ["build"]
 run = "npx tsc -p ."
 
 [tasks.test]

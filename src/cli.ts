@@ -16,7 +16,13 @@ if (positionals.length === 0) {
 let failed = false;
 for (const file of positionals) {
   const timeLimit = values["time-limit"] ? Number(values["time-limit"]) : undefined;
-  const result = verifyFile(file, timeLimit === undefined ? {} : { timeLimit });
+  let result;
+  try {
+    result = verifyFile(file, timeLimit === undefined ? {} : { timeLimit });
+  } catch (e) {
+    console.error(`tsverify: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(2);
+  }
   const lines = readFileSync(file, "utf8").split("\n");
   for (const d of result.diagnostics) {
     console.log(`${d.file}:${d.line}:${d.col}: error [${d.source}]: ${d.message}`);

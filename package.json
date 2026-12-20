@@ -5,18 +5,29 @@
   "type": "module",
   "description": "Prototype: prove TypeScript subset free of runtime errors via Dafny",
   "bin": {
-    "tsverify": "src/cli.ts"
+    "tsverify": "dist/cli.js"
   },
+  "exports": {
+    ".": {
+      "types": "./dist/lib.d.ts",
+      "default": "./dist/lib.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "tsc -p tsconfig.build.json",
     "verify": "node src/cli.ts",
     "typecheck": "tsc -p .",
     "test": "node --test test/run.ts"
   },
-  "devDependencies": {
-    "@types/node": "^24",
+  "dependencies": {
     "typescript": "^5.9"
   },
-  "exports": {
-    ".": "./src/lib.ts"
+  "devDependencies": {
+    "@types/node": "^24"
   }
 }
