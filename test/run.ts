@@ -29,10 +29,10 @@ import {
   withTax,
 } from "../examples/ok.verified.ts";
 import { afterLast, allSmall, anyFree, byPrice, byQtyThenPriceDesc, bySku, descending, cheapest, firstExpensive, firstIfAllNatural, firstMissingOrBig, restock, secondTurn, present, hasDuplicate, isReserved, itemCount, type Line, ordered, prices, shifted, skus, subtotals } from "../examples/callbacks.verified.ts";
-import { add as addTodo, completeAll, evens, histogram, open as openTodos, removeAt, type Todo } from "../examples/arrays.verified.ts";
+import { add as addTodo, completeAll, doneCount, evens, firstOpenTitles, hasTitle, histogram, open as openTodos, removeAt, type Todo } from "../examples/arrays.verified.ts";
 import { baseName, beforeSpace, brackets, command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, secondField, setting, spaces, truncate } from "../examples/strings.verified.ts";
 import { totalOf } from "../examples/caller.ts";
-import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, metres, type Move, nudge, otherUnit, rateLabel, reduce, replayRight, setTo, START, stepRight, toggled, Unit, unitOf, weight } from "../examples/unions.verified.ts";
+import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, metres, type Move, nextSlot, nudge, otherUnit, rotate, turnOf, rateLabel, reduce, replayRight, setTo, START, stepRight, toggled, Unit, unitOf, weight } from "../examples/unions.verified.ts";
 import { addOne, type Cart, Cart as CartChecker, cartTotal, discount, EMPTY_CART, type Item, makeItem, type Qty, withCoupon } from "../examples/records.verified.ts";
 
 interface Found {
@@ -330,6 +330,9 @@ test("named union variants run as plain objects", () => {
   assert.deepEqual([rateLabel("fixed", "km"), rateLabel("metered", "mi")], ["flat", "per mi"]);
   assert.deepEqual([unitOf("km"), unitOf("KM"), unitOf("")], ["km", undefined, undefined]);
   assert.equal(otherUnit("km"), "mi");
+  assert.deepEqual([nextSlot(1), nextSlot(5)], [2, 1]);
+  assert.deepEqual([rotate(0), rotate(270)], [90, 0]);
+  assert.deepEqual([turnOf(180 as Nat), turnOf(45 as Nat)], [180, undefined]);
   assert.equal(toggled({ kind: "fixed", unit: "km", rate: 5 as never }).kind, "metered");
   assert.deepEqual(["km", "mi", "ft", "", 1, null].map((x) => Unit.from(x)), ["km", "mi", undefined, undefined, undefined, undefined]);
   assert.deepEqual(apply(box, { kind: "resize", by: 4 as Int<1, 4> }), { x: 999, y: 0, size: 64 });
@@ -352,6 +355,14 @@ test("verified array building runs as plain TypeScript", () => {
   assert.deepEqual(todos.map((x) => x.done), [false, true, false]);
   assert.deepEqual(histogram([1, 1, 9] as unknown as Int<0, 9>[]), [0, 2, 0, 0, 0, 0, 0, 0, 0, 1]);
   assert.equal(evens(10 as Int<0, 1000>), 5);
+  const list = [
+    { id: 1, title: "a", done: true },
+    { id: 2, title: "b", done: false },
+    { id: 3, title: "c", done: false },
+  ] as unknown as Todo[];
+  assert.deepEqual([hasTitle(list, "b"), hasTitle(list, "z")], [true, false]);
+  assert.equal(doneCount(list), 1);
+  assert.deepEqual([firstOpenTitles(list, 1 as Int<0, 100>), firstOpenTitles(list, 5 as Int<0, 100>)], [["b"], ["b", "c"]]);
 });
 
 test("verified callbacks run as plain TypeScript", () => {

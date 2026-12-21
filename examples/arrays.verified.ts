@@ -72,3 +72,40 @@ export function evens(n: Int<0, 1000>): Nat {
 function count(xs: readonly Nat[]): Nat {
   return xs.length as Nat;
 }
+
+// `for…of` walks an array; `xs.entries()` gives the index too. In the body's
+// invariants the index is the count of elements done so far.
+
+export function hasTitle(todos: readonly Todo[], title: string): boolean {
+  for (const t of todos) {
+    if (t.title === title) return true;
+  }
+  return false;
+}
+
+export function doneCount(todos: readonly Todo[]): Nat {
+  ensures((r: Nat) => r <= todos.length);
+  let n = 0;
+  for (const [i, t] of todos.entries()) {
+    invariant(0 <= n && n <= i);
+    if (t.done) n++;
+  }
+  return n as Nat;
+}
+
+/** A local array can be walked once it is built; `break` leaves the loop. */
+export function firstOpenTitles(todos: readonly Todo[], max: Int<0, 100>): readonly string[] {
+  ensures((r: readonly string[]) => r.length <= max);
+  const out: string[] = [];
+  for (const t of todos) {
+    invariant(out.length <= max);
+    if (out.length === max) break;
+    if (!t.done) out.push(t.title);
+  }
+  const copy: string[] = [];
+  for (const [i, title] of out.entries()) {
+    invariant(copy.length === i);
+    copy.push(title);
+  }
+  return copy;
+}

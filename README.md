@@ -202,11 +202,13 @@ narrow it first, as `scaled` in `examples/ok.verified.ts` does with
 
 ## The subset
 Types: `Int<Lo, Hi>` with any safe-integer bounds (plus `SafeInt` and
-`Nat`), `boolean`, `string`, unions of string literals (`"km" | "mi"`),
+`Nat`), `boolean`, `string`, unions of string or number literals
+(`"km" | "mi"`, `0 | 90 | 180 | 270`; `1 | 2 | 3` is `Int<1, 3>`),
 `readonly T[]`, readonly records, tagged unions of records, and
 `T | undefined` of those (no other unions, no `null`).
 Statements: `const`/`let`, assignment, `+=` etc., `++`, `if`, `switch` (on a
-string, an integer or a union's tag), `while`, `for`, `break`, `return` (also
+string, an integer or a union's tag), `while`, `for`, `for (const x of xs)`
+and `for (const [i, x] of xs.entries())` over arrays, `break`, `return` (also
 bare `return;` and falling off the end in a `T | undefined` function, as in
 JS), `throw`. Expressions: integer, string and array literals (spreads of
 arrays allowed, no holes), `xs.slice(i, j)`, array callbacks (below), `xs.includes(v)`, template literals, `undefined`, arithmetic, comparisons,
@@ -215,6 +217,25 @@ only compares integers, booleans, strings and `undefined`: JS compares arrays
 and records by reference. Calls: functions in the same
 file or imported from another verified file, `Math.floor/abs/min/max`.
 Anything else is reported as outside the subset.
+
+### Loops
+
+A loop needs `invariant`s for what the proof must carry from one iteration
+to the next. In a `for…of` loop the index is the count of elements done so
+far, so state progress with `entries()`:
+
+```ts
+let n = 0;
+for (const [i, t] of todos.entries()) {
+  invariant(0 <= n && n <= i);
+  if (t.done) n++;
+}
+```
+
+The element (`t`) can't appear in an invariant, which must also hold after
+the last one. JS walks the live array, so a loop that `push`es to the array it
+walks is rejected (it could walk on forever); `for…of` on a string is too, as it
+walks code points while `length` and `s[i]` count code units.
 
 ### Building arrays
 

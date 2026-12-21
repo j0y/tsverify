@@ -235,3 +235,9 @@ export type Side = "left" | "right";
 export function sideOf(s: string): Side {
   return s as Side; // expect: value may be outside Side ("left" | "right")
 }
+
+export type Quarter = 0 | 90 | 180 | 270;
+
+export function quarterOf(n: Int<0, 3>): Quarter {
+  return (n * 89) as Quarter; // expect: value may be outside Quarter (0 | 90 | 180 | 270)
+}

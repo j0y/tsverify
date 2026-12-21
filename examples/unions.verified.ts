@@ -164,3 +164,21 @@ export type Tariff = { readonly kind: "fixed" | "metered"; readonly unit: Unit; 
 export function toggled(t: Tariff): Tariff {
   return { ...t, kind: t.kind === "fixed" ? "metered" : "fixed" };
 }
+
+// Number-literal unions: `1 | 2 | 3` is the range Int<1, 3>; with gaps, only the listed values.
+export type Slot = 1 | 2 | 3 | 4 | 5;
+export type Turn = 0 | 90 | 180 | 270;
+
+export function nextSlot(s: Slot): Slot {
+  return s === 5 ? 1 : ((s + 1) as Slot);
+}
+
+export function rotate(t: Turn): Turn {
+  ensures((r: Turn) => r !== t);
+  return t === 270 ? 0 : ((t + 90) as Turn);
+}
+
+export function turnOf(n: Nat): Turn | undefined {
+  if (n === 0 || n === 90 || n === 180 || n === 270) return n as Turn;
+  return undefined;
+}

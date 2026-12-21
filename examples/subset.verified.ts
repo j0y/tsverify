@@ -1,5 +1,5 @@
 // Constructs outside the verified subset are rejected before any proof runs.
-import { type Int, type Nat, type SafeInt, decreases, findIndex, indexOf, requires } from "tsverify";
+import { type Int, type Nat, type SafeInt, decreases, findIndex, indexOf, invariant, requires } from "tsverify";
 import { half } from "./caller.ts"; // expect: verified code may only import from "tsverify" and other *.verified.ts files
 import { Qty } from "./records.verified.ts";
 
@@ -284,4 +284,25 @@ export function key(line: string): string {
 
 export function asStrings(xs: readonly Nat[]): readonly Nat[] {
   return xs.toSorted(); // expect: `toSorted()` without a comparator compares elements as strings
+}
+
+export function codePoints(s: string): Nat {
+  let n = 0;
+  for (const ch of s) n++; // expect: `for…of` on a string walks code points
+  return n as Nat;
+}
+
+export function walkWhileGrowing(xs: readonly Nat[]): readonly Nat[] {
+  const out: Nat[] = [...xs];
+  for (const x of out) out.push(x); // expect: the loop changes `out` while walking it
+  return out;
+}
+
+export function elementInInvariant(xs: readonly Nat[]): Nat {
+  let m = 0;
+  for (const x of xs) {
+    invariant(m <= x); // expect: `x` is the current element, which a loop invariant can't use
+    m = x;
+  }
+  return m as Nat;
 }

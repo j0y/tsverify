@@ -506,6 +506,9 @@ interface Ctx {
   inCallback?: boolean;
 }
 
+/** Marks a \`for…of\` element name inside the loop's invariants, where it can't be used. */
+const ELEMENT_IN_INVARIANT = "\u0000element";
+
 /** Array methods that take a callback, and the parameters it may have. */
 const CALLBACK_METHODS: Record<string, string[]> = {
   map: ["element", "index"],
@@ -529,6 +532,8 @@ export class Translator {
   private intTypes = new Map<string, [number, number]>();
   /** String-literal unions (\`"km" | "mi"\`), by structural name: their strings, sorted. */
   private litTypes = new Map<string, string[]>();
+  /** Number-literal unions with holes (\`0 | 90 | 180\`), by structural name. */
+  private numLitTypes = new Map<string, number[]>();
   private typeNames = new Map<string, string>();
   /** TS type name in the current file (declared or imported) → Dafny type. */
   private aliases = new Map<string, string>();
@@ -586,6 +591,9 @@ export class Translator {
     );
     // A string-literal union is a set of strings: a subset of JsString, so its
     // values are strings to every string operation, as in JS.
+    for (const [name, vals] of this.numLitTypes) {
+      types.push(`type ${name} = x: int | ${vals.map((v) => `x == ${v}`).join(" || ")} witness ${vals[0]}`);
+    }
     for (const [name, lits] of this.litTypes) {
       const cases = lits.map((l) => `s == ${this.stringLiteral(l)}`).join(" || ");
       types.push(`type ${name} = s: JsString | ${cases} witness ${this.stringLiteral(lits[0]!)}`);
@@ -724,8 +732,8 @@ export class Translator {
     this.typeNames.set(name, `${st.name.text} (${this.typeNames.get(target) ?? target})`);
     // Dafny reports the expanded type, so name the aliases next to the range.
     if (target.startsWith("Int_")) this.nameInt(target, st.name.text);
-    if (target.startsWith("Lit_")) {
-      const lits = this.litTypes.get(target)!.map((l) => JSON.stringify(l)).join(" | ");
+    if (target.startsWith("Lit_") || target.startsWith("Ints_")) {
+      const lits = (this.litTypes.get(target)?.map((l) => JSON.stringify(l)) ?? this.numLitTypes.get(target)!.map(String)).join(" | ");
       const prev = this.typeNames.get(target);
       const names = prev?.includes(" (") ? `${prev.slice(0, prev.indexOf(" ("))} / ${st.name.text}` : st.name.text;
       this.typeNames.set(target, `${names} (${lits})`);
@@ -971,6 +979,19 @@ export class Translator {
     return name;
   }
 
+  /** \`1 | 2 | 3\`: contiguous values are the Int range; others a subset of int with holes. */
+  private numLitType(node: ts.Node, vals: readonly number[]): string {
+    const sorted = [...new Set(vals)].sort((a, b) => a - b);
+    const lo = sorted[0]!;
+    const hi = sorted.at(-1)!;
+    if (hi - lo + 1 === sorted.length) return this.intType(node, lo, hi);
+    const fmt = (n: number) => (n < 0 ? `m${-n}` : `${n}`);
+    const name = `Ints_${sorted.map(fmt).join("_")}`.slice(0, 60) + (sorted.length > 8 ? `_${sorted.length}` : "");
+    this.numLitTypes.set(name, sorted);
+    if (!this.typeNames.has(name)) this.typeNames.set(name, sorted.join(" | "));
+    return name;
+  }
+
   /** The Dafny type for a union of these string literals; the same set gives the same name. */
   private litType(lits: readonly string[]): string {
     const sorted = [...new Set(lits)].sort();
@@ -1024,6 +1045,13 @@ export class Translator {
       // A union of string literals, however written (\`Unit | "ft"\`): by its meaning, not its syntax.
       const whole = this.checker.getTypeFromTypeNode(node);
       const strs = whole.isUnion() ? whole.types.filter((x) => !(x.flags & ts.TypeFlags.Undefined)) : [];
+      // A union of number literals (\`0 | 90 | 180\`) is an Int range with holes.
+      if (strs.length >= 2 && strs.every((x) => x.isNumberLiteral())) {
+        const vals = strs.map((x) => (x as ts.NumberLiteralType).value);
+        if (!vals.every((v) => Number.isSafeInteger(v))) throw new Unsupported(node, "number-literal unions must list safe integers");
+        const name = this.numLitType(node, vals);
+        return whole.isUnion() && strs.length === whole.types.length ? name : `TSV_Option<${name}>`;
+      }
       if (strs.length >= 2 && strs.every((x) => x.isStringLiteral())) {
         const name = this.litType(strs.map((x) => (x as ts.StringLiteralType).value));
         return whole.isUnion() && strs.length === whole.types.length ? name : `TSV_Option<${name}>`;
@@ -1377,6 +1405,7 @@ export class Translator {
       return `while ${this.boolExpr(s.expression, c)}\n${clauses}{\n${this.stmts(body, c)}}`;
     }
     if (ts.isForStatement(s)) return this.forLoop(s, c);
+    if (ts.isForOfStatement(s)) return this.forOfLoop(s, c);
     if (ts.isSwitchStatement(s)) return this.switchStmt(s, c);
     if (ts.isReturnStatement(s)) {
       if (c.fn.isVoid) {
@@ -1593,6 +1622,7 @@ export class Translator {
     if (ts.isPropertyAccessExpression(p) && p.expression === id) return true; // length, push, slice
     if (ts.isElementAccessExpression(p) && p.expression === id) return true;
     if (ts.isSpreadElement(p)) return true;
+    if (ts.isForOfStatement(p) && p.expression === id) return true; // walks its elements (changes to it are rejected there)
     if (ts.isBinaryExpression(p) && p.left === id && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       return ts.isArrayLiteralExpression(p.right); // a new array
     }
@@ -1723,6 +1753,84 @@ export class Translator {
     const incr = s.incrementor ? this.mark(s.incrementor, this.exprStatement(s.incrementor, c)) + "\n" : "";
     const { clauses, body } = this.loopBody(s.statement, c);
     return `{\n${init}while ${this.boolExpr(s.condition, c)}\n${clauses}{\n${this.stmts(body, c)}${incr}}\n}`;
+  }
+
+  /**
+   * \`for (const x of xs)\` and \`for (const [i, x] of xs.entries())\` over an
+   * array: an index loop. In the body's \`invariant\`s, \`i\` is the count of
+   * elements done so far, which also holds once the loop ends; \`x\` may not
+   * appear there, as there is no element after the last.
+   */
+  private forOfLoop(s: ts.ForOfStatement, c: Ctx): string {
+    if (s.awaitModifier) throw new Unsupported(s, "`for await` is not supported");
+    const list = s.initializer;
+    if (!ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const) || list.declarations.length !== 1) {
+      throw new Unsupported(list, "write `for (const x of xs)`");
+    }
+    const binding = list.declarations[0]!.name;
+    let arr: ts.Expression = s.expression;
+    let indexName: ts.Identifier | undefined;
+    let elemName: ts.Identifier | undefined;
+    if (ts.isIdentifier(binding)) {
+      elemName = binding;
+    } else if (
+      ts.isArrayBindingPattern(binding) &&
+      ts.isCallExpression(arr) && ts.isPropertyAccessExpression(arr.expression) && arr.expression.name.text === "entries" && arr.arguments.length === 0
+    ) {
+      const [ib, xb, ...more] = binding.elements;
+      const plain = (b: ts.ArrayBindingElement | undefined) =>
+        b && ts.isBindingElement(b) && ts.isIdentifier(b.name) && !b.initializer && !b.dotDotDotToken ? b.name : undefined;
+      indexName = plain(ib);
+      elemName = plain(xb);
+      if (!indexName || more.length || (xb && !elemName)) throw new Unsupported(binding, "write `for (const [i, x] of xs.entries())`");
+      arr = arr.expression.expression;
+    } else {
+      throw new Unsupported(binding, "write `for (const x of xs)`, or `for (const [i, x] of xs.entries())` for the index");
+    }
+    const arrT = this.typeOf(arr);
+    if (this.isStringish(arrT)) {
+      throw new Unsupported(
+        s.expression,
+        "`for…of` on a string walks code points (an emoji is one step) while `length` and `s[i]` count code units (an emoji is two); loop over `s[i]` with an index",
+      );
+    }
+    if (!this.checker.isArrayType(arrT)) throw new Unsupported(s.expression, "`for…of` is only supported on arrays");
+    // JS walks the live array: pushing to it inside the loop would make it longer, maybe forever.
+    if (ts.isIdentifier(arr) && this.mutableArray(arr)) {
+      const name = arr.text;
+      const changes = (n: ts.Node): boolean => {
+        if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === name) return true;
+        if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+          let t = n.left;
+          while (ts.isElementAccessExpression(t)) t = t.expression;
+          if (ts.isIdentifier(t) && t.text === name) return true;
+        }
+        return !!ts.forEachChild(n, changes);
+      };
+      if (changes(s.statement)) {
+        throw new Unsupported(arr, `the loop changes \`${name}\` while walking it: JS's \`for…of\` sees the change (a \`push\` makes it walk on, maybe forever); walk a copy, \`[...${name}]\`, or use an index loop`);
+      }
+    }
+    const n = this.tempCounter++;
+    const a = `a'${n}`;
+    const i = `i'${n}`;
+    const elemT = this.elementType(arrT)!;
+    const { clauses, body } = this.loopBody(s.statement, this.withLoopNames(c, indexName, elemName, i));
+    const binds =
+      (indexName ? `var ${dafnyName(indexName.text)}: int := ${i};\n` : "") +
+      (elemName ? `var ${dafnyName(elemName.text)}: ${this.dafnyTypeOf(elemT, elemName)} := ${a}[${i}];\n` : "");
+    return (
+      `{\nvar ${a}: ${this.dafnyTypeOf(arrT, arr)} := ${this.expr(arr, c)};\nvar ${i}: int := 0;\n` +
+      `while ${i} < |${a}|\n  invariant 0 <= ${i} <= |${a}|\n${clauses}  decreases |${a}| - ${i}\n{\n${binds}${this.stmts(body, c)}${i} := ${i} + 1;\n}\n}`
+    );
+  }
+
+  /** The context for a \`for…of\` loop's invariants: the index is the loop counter; the element isn't there. */
+  private withLoopNames(c: Ctx, index: ts.Identifier | undefined, elem: ts.Identifier | undefined, counter: string): Ctx {
+    const rename = new Map(c.rename);
+    if (index) rename.set(index.text, counter);
+    if (elem) rename.set(elem.text, ELEMENT_IN_INVARIANT);
+    return { ...c, rename };
   }
 
   // ---- expressions --------------------------------------------------------
@@ -1947,7 +2055,7 @@ export class Translator {
         const n = this.tempCounter++;
         return this.mark(e, `(var c'${n}: ${t} := ${this.stringExpr(e.expression, inner)}; c'${n})`);
       }
-      if (!t.startsWith("Int_") && !this.aliases.has(e.type.getText(this.sf))) {
+      if (!t.startsWith("Int_") && !t.startsWith("Ints_") && !this.aliases.has(e.type.getText(this.sf))) {
         throw new Unsupported(e, "`as` is only allowed to Int types and string-literal unions (the verifier proves the value fits)");
       }
       return `(${this.intExpr(e.expression, inner)} as ${t})`;
@@ -2274,7 +2382,9 @@ export class Translator {
     const named = opt ? undefined : t.aliasSymbol;
     const namedAlias = named && this.aliasFor(named);
     if (parts.every((x) => this.isBoolish(x))) inner = "bool";
-    else if (parts.length >= 2 && parts.every((x) => x.isStringLiteral())) {
+    else if (parts.length >= 2 && parts.every((x) => x.isNumberLiteral())) {
+      inner = namedAlias ?? this.numLitType(at, parts.map((x) => (x as ts.NumberLiteralType).value));
+    } else if (parts.length >= 2 && parts.every((x) => x.isStringLiteral())) {
       inner = namedAlias ?? this.litType(parts.map((x) => (x as ts.StringLiteralType).value));
     } else if (parts.every((x) => this.isStringish(x))) inner = "JsString";
     else if (parts.every((x) => this.isNumberish(x))) {
@@ -2336,9 +2446,13 @@ export class Translator {
   /** The Dafny name of a variable, without unwrapping \`T | undefined\`. */
   private rawIdentifier(e: ts.Identifier, c: Ctx): string {
     const renamed = c.rename.get(e.text);
+    if (renamed === ELEMENT_IN_INVARIANT) {
+      throw new Unsupported(e, `\`${e.text}\` is the current element, which a loop invariant can't use: it must also hold after the last one; state it with the index, \`for (const [i, ${e.text}] of xs.entries())\` and \`xs[k]\` for k < i`);
+    }
     if (renamed) return renamed;
     const decl = this.symbolOf(e)?.valueDeclaration;
-    if (!decl || !(ts.isParameter(decl) || ts.isVariableDeclaration(decl))) {
+    // A binding element is a name from \`for (const [i, x] of xs.entries())\`, the only pattern translated.
+    if (!decl || !(ts.isParameter(decl) || ts.isVariableDeclaration(decl) || (ts.isBindingElement(decl) && decl.getSourceFile() === this.sf))) {
       throw new Unsupported(e, `\`${e.text}\` is not in the verified subset`);
     }
     if (decl.getSourceFile() !== this.sf) {
