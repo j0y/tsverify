@@ -32,7 +32,7 @@ import { afterLast, allSmall, anyFree, byPrice, byQtyThenPriceDesc, bySku, desce
 import { add as addTodo, completeAll, evens, histogram, open as openTodos, removeAt, type Todo } from "../examples/arrays.verified.ts";
 import { baseName, beforeSpace, brackets, command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, secondField, setting, spaces, truncate } from "../examples/strings.verified.ts";
 import { totalOf } from "../examples/caller.ts";
-import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, type Move, nudge, reduce, replayRight, setTo, START, stepRight, weight } from "../examples/unions.verified.ts";
+import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, metres, type Move, nudge, otherUnit, rateLabel, reduce, replayRight, setTo, START, stepRight, toggled, Unit, unitOf, weight } from "../examples/unions.verified.ts";
 import { addOne, type Cart, Cart as CartChecker, cartTotal, discount, EMPTY_CART, type Item, makeItem, type Qty, withCoupon } from "../examples/records.verified.ts";
 
 interface Found {
@@ -326,6 +326,12 @@ test("named union variants run as plain objects", () => {
   const box = { x: 999, y: 0, size: 20 } as unknown as Box;
   assert.deepEqual(nudge(box, stepRight()), { x: 1000, y: 0, size: 20 });
   assert.deepEqual(replayRight({ ...box, x: 1000 as Box["x"] }), { x: 1000, y: 0, size: 20 });
+  assert.deepEqual([metres("km"), metres("mi")], [1000, 1609]);
+  assert.deepEqual([rateLabel("fixed", "km"), rateLabel("metered", "mi")], ["flat", "per mi"]);
+  assert.deepEqual([unitOf("km"), unitOf("KM"), unitOf("")], ["km", undefined, undefined]);
+  assert.equal(otherUnit("km"), "mi");
+  assert.equal(toggled({ kind: "fixed", unit: "km", rate: 5 as never }).kind, "metered");
+  assert.deepEqual(["km", "mi", "ft", "", 1, null].map((x) => Unit.from(x)), ["km", "mi", undefined, undefined, undefined, undefined]);
   assert.deepEqual(apply(box, { kind: "resize", by: 4 as Int<1, 4> }), { x: 999, y: 0, size: 64 });
   assert.deepEqual(apply(box, { kind: "reset" }), { x: 0, y: 0, size: 1 });
   const m: Move = { kind: "move", dx: 10 as Int<-10, 10>, dy: 0 as Int<-10, 10> };

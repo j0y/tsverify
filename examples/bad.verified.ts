@@ -229,3 +229,9 @@ export function threshold(xs: readonly Nat[]): readonly Nat[] {
 export function bigDiff(xs: readonly SafeInt[]): readonly SafeInt[] {
   return xs.toSorted((a, b) => a - b); // expect: `-` may leave the safe integer range
 }
+
+export type Side = "left" | "right";
+
+export function sideOf(s: string): Side {
+  return s as Side; // expect: value may be outside Side ("left" | "right")
+}

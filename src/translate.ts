@@ -527,6 +527,8 @@ export class Translator {
   private problems: Problem[] = [];
   private nodes: ts.Node[] = [];
   private intTypes = new Map<string, [number, number]>();
+  /** String-literal unions (\`"km" | "mi"\`), by structural name: their strings, sorted. */
+  private litTypes = new Map<string, string[]>();
   private typeNames = new Map<string, string>();
   /** TS type name in the current file (declared or imported) → Dafny type. */
   private aliases = new Map<string, string>();
@@ -582,8 +584,14 @@ export class Translator {
     const types = [...this.intTypes].map(
       ([name, [lo, hi]]) => `type ${name} = x: int | ${lo} <= x <= ${hi} witness ${lo}`,
     );
+    // A string-literal union is a set of strings: a subset of JsString, so its
+    // values are strings to every string operation, as in JS.
+    for (const [name, lits] of this.litTypes) {
+      const cases = lits.map((l) => `s == ${this.stringLiteral(l)}`).join(" || ");
+      types.push(`type ${name} = s: JsString | ${cases} witness ${this.stringLiteral(lits[0]!)}`);
+    }
     const prelude = buildPrelude();
-    const body = [`module TSV_Ints {`, ...types, "}", "", ...out].join("\n");
+    const body = [`module TSV_Ints {`, "import opened TSV_Prelude", ...types, "}", "", ...out].join("\n");
     const { clean, spans } = stripMarkers(body, this.nodes);
     const offset = prelude.lines;
     for (const s of spans) {
@@ -716,6 +724,12 @@ export class Translator {
     this.typeNames.set(name, `${st.name.text} (${this.typeNames.get(target) ?? target})`);
     // Dafny reports the expanded type, so name the aliases next to the range.
     if (target.startsWith("Int_")) this.nameInt(target, st.name.text);
+    if (target.startsWith("Lit_")) {
+      const lits = this.litTypes.get(target)!.map((l) => JSON.stringify(l)).join(" | ");
+      const prev = this.typeNames.get(target);
+      const names = prev?.includes(" (") ? `${prev.slice(0, prev.indexOf(" ("))} / ${st.name.text}` : st.name.text;
+      this.typeNames.set(target, `${names} (${lits})`);
+    }
     return this.mark(st, `type ${name} = ${target}`);
   }
 
@@ -957,6 +971,18 @@ export class Translator {
     return name;
   }
 
+  /** The Dafny type for a union of these string literals; the same set gives the same name. */
+  private litType(lits: readonly string[]): string {
+    const sorted = [...new Set(lits)].sort();
+    const key = JSON.stringify(sorted);
+    for (const [name, l] of this.litTypes) if (JSON.stringify(l) === key) return name;
+    const readable = sorted.every((l) => /^[A-Za-z0-9]{1,12}$/.test(l)) && sorted.join("_").length <= 40;
+    const name = readable ? `Lit_${sorted.join("_")}` : `Lit_${this.litTypes.size}`;
+    this.litTypes.set(name, sorted);
+    if (!this.typeNames.has(name)) this.typeNames.set(name, sorted.map((l) => JSON.stringify(l)).join(" | "));
+    return name;
+  }
+
   private intAliases = new Map<string, Set<string>>();
   /** Dafny names of type aliases that stand for `T | undefined`. */
   private optionalAliases = new Set<string>();
@@ -995,6 +1021,13 @@ export class Translator {
     if (ts.isParenthesizedTypeNode(node)) return this.type(node.type);
     if (ts.isUnionTypeNode(node)) {
       const rest = node.types.filter((t) => t.kind !== ts.SyntaxKind.UndefinedKeyword);
+      // A union of string literals, however written (\`Unit | "ft"\`): by its meaning, not its syntax.
+      const whole = this.checker.getTypeFromTypeNode(node);
+      const strs = whole.isUnion() ? whole.types.filter((x) => !(x.flags & ts.TypeFlags.Undefined)) : [];
+      if (strs.length >= 2 && strs.every((x) => x.isStringLiteral())) {
+        const name = this.litType(strs.map((x) => (x as ts.StringLiteralType).value));
+        return whole.isUnion() && strs.length === whole.types.length ? name : `TSV_Option<${name}>`;
+      }
       if (rest.length !== 1 || node.types.length === rest.length) {
         throw new Unsupported(node, "unions are only supported as `T | undefined`");
       }
@@ -1908,8 +1941,14 @@ export class Translator {
         throw new Unsupported(e, "`as const` is not supported");
       }
       const t = this.type(e.type);
+      const target = this.checker.getTypeFromTypeNode(e.type);
+      if (target.isUnion() && target.types.every((x) => x.isStringLiteral())) {
+        // \`s as Unit\`: proved to be one of the union's strings.
+        const n = this.tempCounter++;
+        return this.mark(e, `(var c'${n}: ${t} := ${this.stringExpr(e.expression, inner)}; c'${n})`);
+      }
       if (!t.startsWith("Int_") && !this.aliases.has(e.type.getText(this.sf))) {
-        throw new Unsupported(e, "`as` is only allowed to Int types (the verifier proves the range)");
+        throw new Unsupported(e, "`as` is only allowed to Int types and string-literal unions (the verifier proves the value fits)");
       }
       return `(${this.intExpr(e.expression, inner)} as ${t})`;
     }
@@ -2232,8 +2271,12 @@ export class Translator {
     const opt = this.isOptional(t);
     const parts = t.isUnion() ? t.types.filter((x) => !(x.flags & ts.TypeFlags.Undefined)) : [t];
     let inner: string;
+    const named = opt ? undefined : t.aliasSymbol;
+    const namedAlias = named && this.aliasFor(named);
     if (parts.every((x) => this.isBoolish(x))) inner = "bool";
-    else if (parts.every((x) => this.isStringish(x))) inner = "JsString";
+    else if (parts.length >= 2 && parts.every((x) => x.isStringLiteral())) {
+      inner = namedAlias ?? this.litType(parts.map((x) => (x as ts.StringLiteralType).value));
+    } else if (parts.every((x) => this.isStringish(x))) inner = "JsString";
     else if (parts.every((x) => this.isNumberish(x))) {
       const ranges = parts.map((x) => this.rangeOf(x));
       inner = ranges.every((r) => r)

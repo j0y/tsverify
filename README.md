@@ -202,8 +202,9 @@ narrow it first, as `scaled` in `examples/ok.verified.ts` does with
 
 ## The subset
 Types: `Int<Lo, Hi>` with any safe-integer bounds (plus `SafeInt` and
-`Nat`), `boolean`, `string`, `readonly T[]`, readonly records, tagged unions
-of records, and `T | undefined` of those (no other unions, no `null`).
+`Nat`), `boolean`, `string`, unions of string literals (`"km" | "mi"`),
+`readonly T[]`, readonly records, tagged unions of records, and
+`T | undefined` of those (no other unions, no `null`).
 Statements: `const`/`let`, assignment, `+=` etc., `++`, `if`, `switch` (on a
 string, an integer or a union's tag), `while`, `for`, `break`, `return` (also
 bare `return;` and falling off the end in a `T | undefined` function, as in
@@ -321,6 +322,20 @@ the return type), and a spread must come first. Not supported: optional fields
 pass a cycle and a loop walking it would never end. TypeScript lets a record
 with extra fields, or another record of the same shape, stand in for a
 record; verified code may not, and must build a new value of the right type.
+
+A union of string literals is a set of strings: its values are strings to
+`===`, `switch`, templates and `slice`, and a `switch` that covers every case
+needs no `default`. A `string` becomes one by a cast the verifier proves,
+and data from outside by a checker:
+
+```ts
+export type Unit = "km" | "mi";
+export const Unit = union(literal("km"), literal("mi"));   // Unit.from(x)
+
+export function unitOf(s: string): Unit | undefined {
+  return s === "km" || s === "mi" ? (s as Unit) : undefined;   // proved
+}
+```
 
 Tagged unions list their variants inline; the tag is the field each variant
 gives a different string (any name, usually `kind` or `type`):

@@ -128,3 +128,39 @@ export function faster(m: Move): Move {
   if (m.dx === 10) return m;
   return { ...m, dx: (m.dx + 1) as Int<-10, 10> };
 }
+
+// String-literal unions: the value is one of the strings, and stays a string.
+export type Unit = "km" | "mi";
+export const Unit = union(literal("km"), literal("mi"));
+
+/** Exhaustive `switch`: no `default`, since `tsc` and the proof both know the cases. */
+export function metres(unit: Unit): Int<1000, 1609> {
+  switch (unit) {
+    case "km":
+      return 1000 as Int<1000, 1609>;
+    case "mi":
+      return 1609 as Int<1000, 1609>;
+  }
+}
+
+/** Written inline, too; templates print the string. */
+export function rateLabel(kind: "fixed" | "metered", unit: Unit): string {
+  return kind === "fixed" ? "flat" : `per ${unit}`;
+}
+
+/** A string becomes a `Unit` by a cast the verifier proves. */
+export function unitOf(s: string): Unit | undefined {
+  if (s === "km" || s === "mi") return s as Unit;
+  return undefined;
+}
+
+export function otherUnit(u: Unit): Unit {
+  ensures((r: Unit) => r !== u);
+  return u === "km" ? "mi" : "km";
+}
+
+export type Tariff = { readonly kind: "fixed" | "metered"; readonly unit: Unit; readonly rate: Int<0, 100_000> };
+
+export function toggled(t: Tariff): Tariff {
+  return { ...t, kind: t.kind === "fixed" ? "metered" : "fixed" };
+}
