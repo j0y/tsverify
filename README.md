@@ -40,7 +40,7 @@ What tsverify does is keep that boundary small and explicit:
 ## Use it in a project
 
 ```sh
-npm install -D github:<owner>/tsverify      # pin with #<tag or commit>
+npm install -D github:j0y/tsverify      # pin with #<tag or commit>
 npx tsverify                                # prove every *.verified.ts file
 npx tsverify src/grades.verified.ts         # or just these, and the verified files they import
 ```
