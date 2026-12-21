@@ -1,12 +1,14 @@
 // Golden tests: every line marked `// expect: <text>` must get a diagnostic
 // containing <text>, and no unmarked line may get one.
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { ESLint } from "eslint";
 import { arrayOf, Bool, findIndex, indexOf, type Int, lastIndexOf, literal, type Nat, Nat as NatRange, optional, record, type SafeInt, Str, union } from "tsverify";
 import tsverifyEslint from "tsverify/eslint";
-import { isVerifiedPath, proveFiles } from "../src/check.ts";
+import { isVerifiedPath, projectVerifiedFiles, proveFiles } from "../src/check.ts";
 import { runPrelude, verifyFile, verifyPrelude } from "../src/verify.ts";
 import { first, half, scoreAt, warmest } from "../examples/caller.ts";
 import {
@@ -174,6 +176,27 @@ test("proving a file proves the verified files it imports", () => {
   const r = proveFiles(["examples/shop.verified.ts"]);
   assert.deepEqual(r.diagnostics, []);
   assert.deepEqual(r.proved, ["examples/shop.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts"]);
+});
+
+test("project files are found through tsconfig references, as in Vite's layout", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tsverify-refs-"));
+  try {
+    mkdirSync(join(dir, "src"));
+    mkdirSync(join(dir, "node_modules", "dep"), { recursive: true });
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ files: [], references: [{ path: "./tsconfig.app.json" }, { path: "./tsconfig.node.json" }] }));
+    writeFileSync(join(dir, "tsconfig.app.json"), JSON.stringify({ compilerOptions: { composite: true }, include: ["src"] }));
+    writeFileSync(join(dir, "tsconfig.node.json"), JSON.stringify({ compilerOptions: { composite: true }, include: ["vite.config.ts", "node_modules/dep"] }));
+    for (const f of ["src/cart.verified.ts", "src/App.ts", "vite.config.ts", "node_modules/dep/x.verified.ts"]) writeFileSync(join(dir, f), "export {};\n");
+    const cwd = process.cwd();
+    process.chdir(dir);
+    try {
+      assert.deepEqual(projectVerifiedFiles(dir), [join("src", "cart.verified.ts")]);
+    } finally {
+      process.chdir(cwd);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("verified files may not import each other in a cycle", () => {

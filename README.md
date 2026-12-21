@@ -46,7 +46,8 @@ npx tsverify src/grades.verified.ts         # or just these, and the verified fi
 ```
 
 The project's `*.verified.ts` files come from the `tsconfig.json` found from
-the current directory. They must stay inside the subset; anything outside it
+the current directory, and the projects it references (Vite's root tsconfig
+lists none itself and references `tsconfig.app.json`). They must stay inside the subset; anything outside it
 is an error, never silently skipped.
 
 The project can use any TypeScript version, 7 included: tsverify depends on
@@ -107,6 +108,11 @@ export function averageWith(input: string): Percent | "invalid" {
 `avg(1.5, 50)` or `avg(n, 50)` with a plain `number` fails `tsc`.
 `avg(150 as Percent, …)` compiles: that is unverified code breaking the
 contract, which the optional lint rules catch.
+
+Each range is its own type: `tsc` rejects a `Cents` (`Int<0, 1_000_000>`)
+where an `Int<0, 4_950_000_000>` is expected, even though it fits, because
+TypeScript can't compare ranges. Widen with a cast in verified code, where
+it is proved: `money(price as Int<0, 4_950_000_000>)`.
 
 ## Runtime checkers
 

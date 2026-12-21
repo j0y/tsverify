@@ -8,16 +8,29 @@ import { type Diagnostic, verifyFile } from "./verify.ts";
 
 export { isVerifiedPath } from "./paths.ts";
 
-/** The project's `*.verified.ts` files, from the tsconfig.json found from `dir` upward. */
+/**
+ * The project's `*.verified.ts` files, from the tsconfig.json found from `dir`
+ * upward and the projects it references (as in Vite's layout, where the root
+ * tsconfig has no files of its own and references tsconfig.app.json).
+ */
 export function projectVerifiedFiles(dir: string = process.cwd()): string[] {
   const config = ts.findConfigFile(dir, ts.sys.fileExists);
   if (!config) throw new Error(`no tsconfig.json found from ${dir}; pass the files to prove`);
-  const read = ts.readConfigFile(config, ts.sys.readFile);
-  if (read.error) throw new Error(ts.flattenDiagnosticMessageText(read.error.messageText, "\n"));
-  const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, resolve(config, ".."));
-  return parsed.fileNames
-    .filter((f) => isVerifiedPath(f) && !f.split(/[\\/]/).includes("node_modules"))
-    .map((f) => relative(process.cwd(), f));
+  const files = new Set<string>();
+  const seen = new Set<string>();
+  const visit = (path: string): void => {
+    if (seen.has(path)) return;
+    seen.add(path);
+    const read = ts.readConfigFile(path, ts.sys.readFile);
+    if (read.error) throw new Error(ts.flattenDiagnosticMessageText(read.error.messageText, "\n"));
+    const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, resolve(path, ".."), undefined, path);
+    for (const f of parsed.fileNames) {
+      if (isVerifiedPath(f) && !f.split(/[\\/]/).includes("node_modules")) files.add(resolve(f));
+    }
+    for (const ref of parsed.projectReferences ?? []) visit(ts.resolveProjectReferencePath(ref));
+  };
+  visit(resolve(config));
+  return [...files].map((f) => relative(process.cwd(), f));
 }
 
 export interface CheckResult {
