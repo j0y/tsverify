@@ -307,3 +307,7 @@ export function withDefault(p: Point): SafeInt {
   const { x = 5 as SafeInt } = p; // expect: defaults in destructuring are not supported
   return x;
 }
+
+export function joinMaybe(xs: readonly (string | undefined)[]): string {
+  return xs.join(); // expect: `join` works on arrays of strings, integers or booleans
+}

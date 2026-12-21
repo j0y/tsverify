@@ -30,7 +30,7 @@ import {
 } from "../examples/ok.verified.ts";
 import { afterLast, allSmall, anyFree, byPrice, byQtyThenPriceDesc, bySku, descending, cheapest, firstExpensive, firstIfAllNatural, firstMissingOrBig, restock, secondTurn, present, hasDuplicate, isReserved, itemCount, type Line, ordered, prices, shifted, skus, subtotals } from "../examples/callbacks.verified.ts";
 import { add as addTodo, completeAll, doneCount, evens, firstOpenTitles, hasTitle, histogram, open as openTodos, removeAt, type Todo } from "../examples/arrays.verified.ts";
-import { baseName, beforeSpace, brackets, command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, secondField, setting, spaces, truncate } from "../examples/strings.verified.ts";
+import { baseName, beforeSpace, brackets, column, command, csv, firstWord, greet, initial, isCommand, isoDate, label, noSpaces, parseNat, repeat, secondField, setting, spaces, tagLine, truncate } from "../examples/strings.verified.ts";
 import { totalOf } from "../examples/caller.ts";
 import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, metres, type Move, nextSlot, nudge, otherUnit, rotate, turnOf, rateLabel, reduce, replayRight, setTo, START, stepRight, toggled, Unit, unitOf, weight } from "../examples/unions.verified.ts";
 import { addOne, type Cart, Cart as CartChecker, cartTotal, cityOf, cityOrUnknown, type Customer, discount, EMPTY_CART, firstLongTag, type Item, longerOfFirstTwo, makeItem, otherTags, placeOrName, type Qty, tagCount, withCoupon, zipOf } from "../examples/records.verified.ts";
@@ -118,6 +118,14 @@ test("the prelude computes what JS computes", () => {
     const j = rand(s.length + 1);
     const k = j + rand(s.length - j + 1);
     add(`TSV_Slice(${units(s)}, ${j}, ${k})`, units(s.slice(j, k)));
+    // padStart / padEnd, including targets below the length and an empty fill.
+    const fill = rand(4) ? str().slice(0, rand(4)) : "";
+    const n = rand(s.length + 8) - 2;
+    add(`TSV_PadStart(${units(s)}, ${n}, ${units(fill)})`, units(s.padStart(n, fill)));
+    add(`TSV_PadEnd(${units(s)}, ${n}, ${units(fill)})`, units(s.padEnd(n, fill)));
+    const parts = Array.from({ length: rand(5) }, () => str().slice(0, rand(5)));
+    add(`TSV_Join([${parts.map(units).join(", ")}], ${units(t)})`, units(parts.join(t)));
+    add(`TSV_Join(seq(3, i requires 0 <= i < 3 => TSV_IntStr([${n}, -${j}, ${k}][i])), [44])`, units([n, -j, k].join()));
     if (s.length > 0) {
       const at = rand(s.length);
       add(`TSV_At(${units(s)}, ${at})`, units(s[at]!));
@@ -428,6 +436,10 @@ test("verified string code runs as plain TypeScript", () => {
   assert.deepEqual([initial("\u{1F600}x"), initial("ab"), initial("")], ["\u{1F600}", "a", undefined]); // a whole character
   assert.deepEqual([truncate("ab\u{1F600}c", 3 as Nat), truncate("ab\u{1F600}c", 4 as Nat), truncate("abc", 9 as Nat)], ["ab", "ab\u{1F600}", "abc"]);
   assert.deepEqual([brackets("(a(b)"), brackets("\u{1F600}())")], [1, 0]);
+  assert.equal(isoDate(7 as Int<1, 9999>, 3 as Int<1, 12>, 14 as Int<1, 31>), "0007-03-14");
+  assert.deepEqual([tagLine(["a", "b"]), tagLine([]), tagLine(["x".repeat(31)])], ["a, b", "", undefined]);
+  assert.deepEqual([csv([1, -2, 3] as Int<-1000, 1000>[]), csv([])], ["1,-2,3", ""]);
+  assert.equal(column("ab"), "|" + "|ab".padEnd(21));
   const pair = "a\u{1F600}b";
   assert.deepEqual([0, 1, 2, 3, 4, -1, 9].map((k) => isCharBoundary(pair, k)), [true, true, false, true, true, true, true]);
   assert.deepEqual([isCommand("/go"), isCommand("/go "), isCommand("go")], [true, false, false]);

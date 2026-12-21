@@ -153,3 +153,25 @@ export function brackets(s: string): Nat {
   }
   return depth as Nat;
 }
+
+// `padStart`/`padEnd` and `join`: the result is proved under the engine's
+// length limit, and a fill is proved not to be cut in the middle of a
+// character, as `slice` is.
+export function isoDate(y: Int<1, 9999>, m: Int<1, 12>, d: Int<1, 31>): string {
+  return `${`${y}`.padStart(4, "0")}-${`${m}`.padStart(2, "0")}-${`${d}`.padStart(2, "0")}`;
+}
+
+export function tagLine(tags: readonly string[]): string | undefined {
+  if (tags.length > 20 || !tags.every((t) => t.length <= 30)) return undefined;
+  return tags.join(", ");
+}
+
+export function csv(xs: readonly Int<-1000, 1000>[]): string | undefined {
+  if (xs.length > 1000) return undefined;
+  return xs.join();
+}
+
+export function column(s: string): string | undefined {
+  if (s.length > 20) return undefined;
+  return s.padEnd(20).padStart(22, "|");
+}

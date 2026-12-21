@@ -246,3 +246,15 @@ export function firstOf(xs: readonly Nat[]): Nat {
   const [first] = xs; // expect: index may be out of range
   return first;
 }
+
+export function allTags(tags: readonly string[]): string {
+  return tags.join(", "); // expect: join may make a string longer than
+}
+
+export function emojiFill(s: string, n: Int<0, 100>): string {
+  return s.padStart(n, "\u{1F600}"); // expect: padStart may cut the fill in the middle of a character
+}
+
+export function hugePad(s: string, n: Nat): string {
+  return s.padEnd(n); // expect: padEnd may make a string longer than
+}

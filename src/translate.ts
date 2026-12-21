@@ -328,6 +328,56 @@ function TSV_IntStr(n: int): (r: JsString)
   ensures |r| <= 17
 { if n < 0 then [45] + TSV_NatStr(-n) else TSV_NatStr(n) }
 function TSV_BoolStr(b: bool): JsString { if b then [116, 114, 117, 101] else [102, 97, 108, 115, 101] }
+// \`a.join(sep)\`: the elements with sep between them. The length bound is in
+// terms of the longest element, so a check that bounds every element and
+// the count (\`|a| <= 100\`, \`|a[i]| <= 50\`) proves it with no further hints.
+function TSV_JoinRaw(a: seq<JsString>, sep: JsString): seq<TSV_Unit>
+  decreases |a|
+{ if |a| == 0 then [] else if |a| == 1 then a[0] else a[0] + sep + TSV_JoinRaw(a[1..], sep) }
+function TSV_MaxLen(a: seq<JsString>): (m: int)
+  ensures 0 <= m && forall i {:trigger a[i]} :: 0 <= i < |a| ==> |a[i]| <= m
+  ensures |a| == 0 ==> m == 0
+  ensures |a| > 0 ==> exists i {:trigger a[i]} :: 0 <= i < |a| && |a[i]| == m
+  decreases |a|
+{
+  if |a| == 0 then 0
+  else
+    var m := TSV_MaxLen(a[1..]);
+    assert forall i :: 1 <= i < |a| ==> a[i] == a[1..][i - 1];
+    if |a[0]| >= m then |a[0]| else m
+}
+lemma TSV_JoinBound(a: seq<JsString>, sep: JsString, B: int)
+  requires B >= 0 && forall i :: 0 <= i < |a| ==> |a[i]| <= B
+  ensures |TSV_JoinRaw(a, sep)| <= |a| * (B + |sep|)
+  decreases |a|
+{
+  if |a| >= 2 {
+    assert forall i :: 0 <= i < |a[1..]| ==> a[1..][i] == a[i + 1];
+    TSV_JoinBound(a[1..], sep, B);
+    assert |a| * (B + |sep|) == (|a| - 1) * (B + |sep|) + (B + |sep|);
+  }
+}
+function TSV_Join(a: seq<JsString>, sep: JsString): JsString
+  requires |a| * (TSV_MaxLen(a) + |sep|) <= TSV_MAX_STRING # join may make a string longer than ${MAX_STRING} code units (the smallest engine limit), which throws: bound the array's length and its elements' lengths
+{
+  TSV_JoinBound(a, sep, TSV_MaxLen(a));
+  TSV_JoinRaw(a, sep)
+}
+// \`s.padStart(n, fill)\`: fill repeated and cut to n - |s| code units, then s.
+// The cut is after (n - |s|) % |fill| units of the last copy of fill.
+function TSV_Fill(fill: JsString, k: int): (r: seq<TSV_Unit>)
+  requires |fill| > 0 && k >= 0
+  ensures |r| == k
+{ seq(k, i requires 0 <= i < k => fill[i % |fill|]) }
+predicate TSV_Pads(s: JsString, n: int, fill: JsString) { n > |s| && |fill| > 0 }
+function TSV_PadStart(s: JsString, n: int, fill: JsString): JsString
+  requires TSV_Pads(s, n, fill) ==> n <= TSV_MAX_STRING # padStart may make a string longer than ${MAX_STRING} code units (the smallest engine limit), which throws
+  requires TSV_Pads(s, n, fill) ==> !TSV_SplitsPair(fill, (n - |s|) % |fill|) # padStart may cut the fill in the middle of a character: an emoji or other character past U+FFFF is two code units (a surrogate pair); use a fill of plain characters, like " " or "0"
+{ if TSV_Pads(s, n, fill) then TSV_Fill(fill, n - |s|) + s else s }
+function TSV_PadEnd(s: JsString, n: int, fill: JsString): JsString
+  requires TSV_Pads(s, n, fill) ==> n <= TSV_MAX_STRING # padEnd may make a string longer than ${MAX_STRING} code units (the smallest engine limit), which throws
+  requires TSV_Pads(s, n, fill) ==> !TSV_SplitsPair(fill, (n - |s|) % |fill|) # padEnd may cut the fill in the middle of a character: an emoji or other character past U+FFFF is two code units (a surrogate pair); use a fill of plain characters, like " " or "0"
+{ if TSV_Pads(s, n, fill) then s + TSV_Fill(fill, n - |s|) else s }
 }
 // end prelude
 `;
@@ -2382,6 +2432,25 @@ export class Translator {
         "`toSorted()` without a comparator compares elements as strings (`[10, 9, 1]` gives `[1, 10, 9]`); pass one: `xs.toSorted((a, b) => a - b)`",
       );
     }
+    if (name === "join" && !lib) {
+      if (args.length > 1) throw new Unsupported(e, "`join` takes an optional separator");
+      // JS writes \`undefined\` as "" and a record as "[object Object]": only
+      // elements whose text is their value are joined.
+      let piece: (x: string) => string;
+      if (this.isStringish(elemT)) piece = (x) => x;
+      else if (this.isNumberish(elemT)) piece = (x) => `TSV_IntStr(${x})`;
+      else if (this.isBoolish(elemT)) piece = (x) => `TSV_BoolStr(${x})`;
+      else {
+        throw new Unsupported(
+          e,
+          "`join` works on arrays of strings, integers or booleans: JS writes `undefined` as \"\" and a record as \"[object Object]\"; `map` the elements to strings first",
+        );
+      }
+      const sep = args[0] ? this.stringExpr(args[0], c) : "[44]"; // JS joins with "," by default
+      const n = this.tempCounter++;
+      const strs = this.isStringish(elemT) ? xs : `(var a'${n} := ${xs}; seq(|a'${n}|, i'${n} requires 0 <= i'${n} < |a'${n}| => ${piece(`a'${n}[i'${n}]`)}))`;
+      return this.mark(e, `TSV_Join(${strs}, ${sep})`);
+    }
     const roles = CALLBACK_METHODS[name];
     if (!roles) throw new Unsupported(nameNode, `array method \`${name}\` is not in the verified subset`);
 
@@ -2729,6 +2798,12 @@ export class Translator {
       case "endsWith":
         n(1);
         return `TSV_EndsWith(${s}, ${this.stringExpr(args[0]!, c)})`;
+      case "padStart":
+      case "padEnd": {
+        if (args.length < 1 || args.length > 2) throw new Unsupported(e, `\`${name}\` takes a length and an optional fill`);
+        const fill = args[1] ? this.stringExpr(args[1], c) : "[32]"; // JS pads with " " by default
+        return this.mark(e, `TSV_${name === "padStart" ? "PadStart" : "PadEnd"}(${s}, ${this.intExpr(args[0]!, c)}, ${fill})`);
+      }
     }
     throw new Unsupported(callee.name, `string method \`${name}\` is not in the verified subset`);
   }

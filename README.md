@@ -429,6 +429,8 @@ meaning:
 | `a + b`, `s += t`, `` `${x}` `` | proved under the length limit; template pieces are strings, Ints (decimal, as JS prints them) and booleans |
 | `s.slice(start, end?)` | proved `0 <= start <= end <= length` (JS clamps, and counts negative indexes from the end), and not cutting a character in half |
 | `s.includes(t)`, `s.startsWith(t)`, `s.endsWith(t)`, `===` | |
+| `s.padStart(n, fill?)`, `s.padEnd(n, fill?)` | proved under the length limit, and not cutting the repeated fill in the middle of a character (a fill of plain characters, like `" "` or `"0"`, always passes) |
+| `xs.join(sep?)` | on arrays of strings, Ints and booleans (JS writes `undefined` as `""` and records as `"[object Object]"`); proved under the length limit, which a check bounding the count and every element proves: `if (xs.length > 20 \|\| !xs.every((t) => t.length <= 30)) return undefined;` |
 | `indexOf(s, t, from?)`, `lastIndexOf(s, t)` from `"tsverify"` | return `Nat \| undefined`, never -1; `from` proved `0 <= from <= length` |
 | `isCharBoundary(s, k)` from `"tsverify"` | whether a cut at `k` keeps every character whole |
 
