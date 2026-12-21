@@ -302,3 +302,8 @@ export function elementInInvariant(xs: readonly Nat[]): Nat {
   }
   return m as Nat;
 }
+
+export function withDefault(p: Point): SafeInt {
+  const { x = 5 as SafeInt } = p; // expect: defaults in destructuring are not supported
+  return x;
+}

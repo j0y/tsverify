@@ -241,3 +241,8 @@ export type Quarter = 0 | 90 | 180 | 270;
 export function quarterOf(n: Int<0, 3>): Quarter {
   return (n * 89) as Quarter; // expect: value may be outside Quarter (0 | 90 | 180 | 270)
 }
+
+export function firstOf(xs: readonly Nat[]): Nat {
+  const [first] = xs; // expect: index may be out of range
+  return first;
+}

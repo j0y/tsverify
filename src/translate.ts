@@ -1353,7 +1353,7 @@ export class Translator {
     }
     if (ts.isBlock(s)) return this.fnBody([...s.statements, ...rest], c, owner);
     if (ts.isVariableStatement(s)) {
-      const lets = s.declarationList.declarations.map((d) => this.mark(d, `var ${this.varDecl(d, c)};`));
+      const lets = s.declarationList.declarations.map((d) => this.mark(d, this.varDecls(d, c)));
       return lets.join("\n") + "\n" + this.fnBody(rest, c, owner);
     }
     if (ts.isExpressionStatement(s)) {
@@ -1393,7 +1393,7 @@ export class Translator {
       if (!(s.declarationList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const))) {
         throw new Unsupported(s, "use `let` or `const`, not `var`");
       }
-      return s.declarationList.declarations.map((d) => this.mark(d, `var ${this.varDecl(d, call)};`)).join("\n");
+      return s.declarationList.declarations.map((d) => this.mark(d, this.varDecls(d, call))).join("\n");
     }
     if (ts.isExpressionStatement(s)) return this.exprStatement(s.expression, c);
     if (ts.isIfStatement(s)) {
@@ -1432,8 +1432,51 @@ export class Translator {
     throw new Unsupported(s, `\`${ts.SyntaxKind[s.kind]}\` is not in the verified subset`);
   }
 
+  /** \`var x: T := e;\`, or one such per name of a destructuring pattern. */
+  private varDecls(d: ts.VariableDeclaration, c: Ctx): string {
+    if (ts.isIdentifier(d.name)) return `var ${this.varDecl(d, c)};`;
+    if (!d.initializer) throw new Unsupported(d, "variables must be initialized");
+    if (!(ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const)) throw new Unsupported(d.name, "destructuring is only supported with `const`");
+    const n = this.tempCounter++;
+    const tmp = `d'${n}`;
+    const srcT = this.typeOf(d.initializer);
+    const out = [`var ${tmp} := ${this.expr(d.initializer, c)};`];
+    const bind = (el: ts.BindingElement, value: string) => {
+      if (!ts.isIdentifier(el.name)) throw new Unsupported(el.name, "nested destructuring is not supported: destructure in two steps");
+      if (el.initializer) throw new Unsupported(el.initializer, "defaults in destructuring are not supported: write `const x = r.x ?? d`");
+      const t = this.dafnyTypeOf(this.checker.getTypeAtLocation(el.name), el.name);
+      out.push(this.mark(el, `var ${dafnyName(el.name.text)}: ${t} := ${value};`));
+    };
+    if (ts.isObjectBindingPattern(d.name)) {
+      const owner = this.recordOf(srcT) ?? this.variantOf(srcT);
+      if (!owner) throw new Unsupported(d.initializer, "object destructuring works on records (and a union variant TypeScript has narrowed to)");
+      for (const el of d.name.elements) {
+        if (el.dotDotDotToken) throw new Unsupported(el, "`...rest` in object destructuring is not supported: it would need a new record type");
+        const key = el.propertyName ?? el.name;
+        if (!ts.isIdentifier(key)) throw new Unsupported(key, "destructure fields by name: `const { a, b: renamed } = r`");
+        const f = owner.fields.find((x) => x.ts === key.text);
+        if (!f) throw new Unsupported(key, `no field \`${key.text}\` here`);
+        bind(el, `${tmp}.${f.dafny}`);
+      }
+      return out.join("\n");
+    }
+    // Array destructuring: each name is an index read, proved in range like
+    // \`xs[i]\` (plain TS gives \`undefined\` typed as T on a short array).
+    if (!this.checker.isArrayType(srcT)) throw new Unsupported(d.initializer, "array destructuring works on arrays");
+    d.name.elements.forEach((el, i) => {
+      if (ts.isOmittedExpression(el)) return;
+      if (el.dotDotDotToken) {
+        if (!ts.isIdentifier(el.name)) throw new Unsupported(el.name, "write `...rest`");
+        out.push(this.mark(el, `var ${dafnyName(el.name.text)}: ${this.dafnyTypeOf(this.checker.getTypeAtLocation(el.name), el.name)} := TSV_ArrSlice(${tmp}, ${i}, |${tmp}|);`));
+        return;
+      }
+      bind(el, `${tmp}[${i}]`);
+    });
+    return out.join("\n");
+  }
+
   private varDecl(d: ts.VariableDeclaration, c: Ctx): string {
-    if (!ts.isIdentifier(d.name)) throw new Unsupported(d, "destructuring is not supported");
+    if (!ts.isIdentifier(d.name)) throw new Unsupported(d, "destructuring is not supported here");
     if (!d.initializer) throw new Unsupported(d, "variables must be initialized");
     const mutable = d.type && this.mutableElement(d.type);
     if (mutable) {

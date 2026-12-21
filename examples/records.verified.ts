@@ -94,3 +94,26 @@ export function tagCount(c: Customer): Nat {
 export function firstLongTag(c: Customer): string | undefined {
   return c.tags?.find((t) => t.length > 3);
 }
+
+// Destructuring: `const { a, b: renamed } = r` reads fields; `const [x, y] = xs`
+// reads elements, each proved in range like `xs[i]` (plain TS would give
+// `undefined`, typed as the element, on a short array).
+export function placeOrName(c: Customer): string {
+  const { name, address } = c;
+  return address?.city ?? name;
+}
+
+/** The longer of the first two tags. */
+export function longerOfFirstTwo(c: Customer): string | undefined {
+  const tags = c.tags ?? [];
+  if (tags.length < 2) return undefined;
+  const [first, second] = tags;
+  return first.length >= second.length ? first : second;
+}
+
+export function otherTags(c: Customer): readonly string[] {
+  const tags = c.tags ?? [];
+  if (tags.length === 0) return tags;
+  const [, ...rest] = tags;
+  return rest;
+}

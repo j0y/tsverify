@@ -33,7 +33,7 @@ import { add as addTodo, completeAll, doneCount, evens, firstOpenTitles, hasTitl
 import { baseName, beforeSpace, brackets, command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, secondField, setting, spaces, truncate } from "../examples/strings.verified.ts";
 import { totalOf } from "../examples/caller.ts";
 import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, metres, type Move, nextSlot, nudge, otherUnit, rotate, turnOf, rateLabel, reduce, replayRight, setTo, START, stepRight, toggled, Unit, unitOf, weight } from "../examples/unions.verified.ts";
-import { addOne, type Cart, Cart as CartChecker, cartTotal, cityOf, cityOrUnknown, type Customer, discount, EMPTY_CART, firstLongTag, type Item, makeItem, type Qty, tagCount, withCoupon, zipOf } from "../examples/records.verified.ts";
+import { addOne, type Cart, Cart as CartChecker, cartTotal, cityOf, cityOrUnknown, type Customer, discount, EMPTY_CART, firstLongTag, type Item, longerOfFirstTwo, makeItem, otherTags, placeOrName, type Qty, tagCount, withCoupon, zipOf } from "../examples/records.verified.ts";
 
 interface Found {
   line: number;
@@ -413,6 +413,9 @@ test("optional chains run as plain TypeScript", () => {
   assert.deepEqual([zipOf(full), zipOf(bare), zipOf({ ...full, address: { city: "X", zip: undefined } })], ["0150", undefined, undefined]);
   assert.deepEqual([tagCount(full), tagCount(bare)], [2, 0]);
   assert.deepEqual([firstLongTag(full), firstLongTag(bare)], ["north", undefined]);
+  assert.deepEqual([placeOrName(full), placeOrName(bare)], ["Oslo", "B"]);
+  assert.deepEqual([longerOfFirstTwo(full), longerOfFirstTwo(bare)], ["north", undefined]);
+  assert.deepEqual([otherTags(full), otherTags(bare)], [["north"], []]);
 });
 
 test("verified string code runs as plain TypeScript", () => {
