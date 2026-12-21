@@ -196,6 +196,47 @@ function TSV_FoldUpTo<A(!new), T>(a: seq<T>, f: (A, int) --> A, init: A, n: int)
 function TSV_Reduce<A(!new), T>(a: seq<T>, f: (A, int) --> A, init: A): A
   requires forall acc: A, i :: 0 <= i < |a| ==> f.requires(acc, i)
 { TSV_FoldUpTo(a, f, init, |a|) }
+// toSorted(cmp): JS fixes the order only for a "consistent comparator"
+// (ECMAScript, SortCompare). These two conditions imply the spec's list:
+// opposite signs for swapped arguments (so cmp(a, a) == 0 and \`=\` is
+// symmetric) and a transitive \`<=\`. They are proved for every value of the
+// element type, not just the array's. JS's sort is stable, and a stable sort
+// by a consistent comparator has one result: the stable insertion sort below.
+function TSV_Sgn(v: int): int { if v < 0 then -1 else if v > 0 then 1 else 0 }
+ghost predicate TSV_Consistent<T(!new)>(cmp: (T, T) -> int) {
+  (forall x, y :: TSV_Sgn(cmp(x, y)) == -TSV_Sgn(cmp(y, x))) &&
+  (forall x, y, z :: cmp(x, y) <= 0 && cmp(y, z) <= 0 ==> cmp(x, z) <= 0)
+}
+ghost predicate TSV_SortedBy<T>(cmp: (T, T) -> int, s: seq<T>) {
+  forall i {:trigger s[i]} :: 0 <= i < |s| - 1 ==> cmp(s[i], s[i + 1]) <= 0
+}
+// Stable: x goes before the first element greater than it, after equal ones.
+function TSV_Insert<T(!new)>(cmp: (T, T) -> int, x: T, s: seq<T>): (r: seq<T>)
+  requires TSV_Consistent(cmp)
+  requires TSV_SortedBy(cmp, s)
+  ensures |r| == |s| + 1 && multiset(r) == multiset(s) + multiset{x}
+  ensures TSV_SortedBy(cmp, r)
+  ensures r[0] == x || (|s| > 0 && r[0] == s[0])
+{
+  if |s| == 0 then [x]
+  else if cmp(s[0], x) > 0 then
+    assert cmp(x, s[0]) < 0 by { assert TSV_Sgn(cmp(x, s[0])) == -TSV_Sgn(cmp(s[0], x)); }
+    [x] + s
+  else
+    var rest := TSV_Insert(cmp, x, s[1..]);
+    assert multiset(s) == multiset{s[0]} + multiset(s[1..]) by { assert s == [s[0]] + s[1..]; }
+    [s[0]] + rest
+}
+function TSV_SortBy<T(!new)>(a: seq<T>, cmp: (T, T) -> int): (r: seq<T>)
+  requires TSV_Consistent(cmp) # toSorted: the comparator may not be consistent, and JS then leaves the order to the engine; it must give compare(a, b) and compare(b, a) opposite signs (0 for equal), and be transitive: compare(a, b) <= 0 and compare(b, c) <= 0 must give compare(a, c) <= 0, for every pair of values of the element type
+  ensures |r| == |a| && multiset(r) == multiset(a)
+  ensures TSV_SortedBy(cmp, r)
+{
+  if |a| == 0 then []
+  else
+    assert a == a[..|a| - 1] + [a[|a| - 1]];
+    TSV_Insert(cmp, a[|a| - 1], TSV_SortBy(a[..|a| - 1], cmp))
+}
 // Strings are sequences of UTF-16 code units, as JS \`length\` and indexes count them.
 const TSV_MAX_STRING: int := ${MAX_STRING}
 type TSV_Unit = x: int | 0 <= x <= 65535
@@ -473,6 +514,7 @@ const CALLBACK_METHODS: Record<string, string[]> = {
   every: ["element", "index"],
   find: ["element", "index"],
   findIndex: ["element", "index"],
+  toSorted: ["a", "b"],
   reduce: ["accumulator", "element", "index"],
 };
 
@@ -2061,6 +2103,18 @@ export class Translator {
       }
       return `(${this.coerce(this.expr(v, c), v, elemT)} in ${xs})`;
     }
+    if (name === "sort") {
+      throw new Unsupported(
+        nameNode,
+        "`sort` changes the array in place, which every other reference to it sees; use `xs.toSorted((a, b) => ...)`, which returns a sorted copy",
+      );
+    }
+    if (name === "toSorted" && args.length === 0) {
+      throw new Unsupported(
+        e,
+        "`toSorted()` without a comparator compares elements as strings (`[10, 9, 1]` gives `[1, 10, 9]`); pass one: `xs.toSorted((a, b) => a - b)`",
+      );
+    }
     const roles = CALLBACK_METHODS[name];
     if (!roles) throw new Unsupported(nameNode, `array method \`${name}\` is not in the verified subset`);
 
@@ -2141,6 +2195,19 @@ export class Translator {
           return `(${head}var ${r} := ${call}; if ${r}.TSV_Some? then ${r}.TSV_value else TSV_None)`;
         }
         return `(${head}${call})`;
+      }
+      case "toSorted": {
+        // The comparator takes two elements, not an index: consistency is
+        // about values, whichever positions they hold.
+        const [pa, pb] = params;
+        const t = this.dafnyTypeOf(elemT, fn);
+        const x = `x'${n}`;
+        const y = `y'${n}`;
+        const binds =
+          (pa ? `var ${dafnyName((pa.name as ts.Identifier).text)}: ${t} := ${x}; ` : "") +
+          (pb ? `var ${dafnyName((pb.name as ts.Identifier).text)}: ${t} := ${y}; ` : "");
+        const value = this.intExpr(fn.body, body);
+        return this.mark(e, `TSV_SortBy<${t}>(${xs}, (${x}: ${t}, ${y}: ${t}) => ${binds}${value})`);
       }
       case "reduce": {
         const acc = params[0];

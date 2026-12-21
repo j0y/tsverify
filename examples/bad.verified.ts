@@ -211,3 +211,21 @@ export function lone(): string {
   const s = "\u{1F600}";
   return s.slice(1); // expect: slice may cut a character in half
 }
+
+export type Row = { readonly qty: Int<0, 100>; readonly price: Int<0, 1_000_000> };
+
+export function shuffled(xs: readonly Nat[]): readonly Nat[] {
+  return xs.toSorted(() => 1); // expect: toSorted: the comparator may not be consistent
+}
+
+export function badTieBreak(rows: readonly Row[]): readonly Row[] {
+  return rows.toSorted((a, b) => (a.qty !== b.qty ? a.qty - b.qty : 1)); // expect: toSorted: the comparator may not be consistent
+}
+
+export function threshold(xs: readonly Nat[]): readonly Nat[] {
+  return xs.toSorted((a, b) => (a < 5 ? -1 : 1)); // expect: toSorted: the comparator may not be consistent
+}
+
+export function bigDiff(xs: readonly SafeInt[]): readonly SafeInt[] {
+  return xs.toSorted((a, b) => a - b); // expect: `-` may leave the safe integer range
+}

@@ -1,9 +1,9 @@
 // Callbacks: `map`, `filter`, `some`, `every`, `find`, `reduce` with a start
-// value, and `includes`. A callback is an arrow function written right here
-// with one expression as its body; it is proved for each element, knowing
-// which element it is. The methods `findIndex` and `indexOf` return -1 when
-// nothing matches; use the functions from "tsverify", which return
-// `Nat | undefined`, or `find` and `includes`.
+// value, `toSorted` with a comparator, and `includes`. A callback is an arrow
+// function written right here with one expression as its body; it is proved
+// for each element, knowing which element it is. The methods `findIndex` and
+// `indexOf` return -1 when nothing matches; use the functions from
+// "tsverify", which return `Nat | undefined`, or `find` and `includes`.
 import { type Int, type Nat, ensures, findIndex, forall, implies, indexOf, invariant, lastIndexOf } from "tsverify";
 
 export type Cents = Int<0, 1_000_000>;
@@ -134,4 +134,21 @@ export function afterLast(xs: readonly Nat[], v: Nat): readonly Nat[] {
   ensures((r: readonly Nat[]) => !r.includes(v));
   const i = lastIndexOf(xs, v);
   return i === undefined ? xs : xs.slice(i + 1);
+}
+
+/** toSorted: a sorted copy. The comparator is proved consistent, so the order is JS's exact one. */
+export function byPrice(lines: readonly Line[]): readonly Line[] {
+  ensures((r: readonly Line[]) => r.length === lines.length);
+  ensures((r: readonly Line[]) => forall((k: number) => implies(0 <= k && k + 1 < r.length, r[k].price <= r[k + 1].price)));
+  return lines.toSorted((a, b) => a.price - b.price);
+}
+
+/** Two keys: quantity up, then price down. Equal lines keep their order (JS sorts stably). */
+export function byQtyThenPriceDesc(lines: readonly Line[]): readonly Line[] {
+  return lines.toSorted((a, b) => (a.qty !== b.qty ? a.qty - b.qty : b.price - a.price));
+}
+
+/** A comparator needn't subtract: comparisons work, and can't overflow. */
+export function descending(xs: readonly Nat[]): readonly Nat[] {
+  return xs.toSorted((a, b) => (a < b ? 1 : a > b ? -1 : 0));
 }

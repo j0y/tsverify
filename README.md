@@ -243,8 +243,8 @@ so are `T[]` constants, parameters, fields and nested `T[][]`.
 
 ### Callbacks
 
-`map`, `filter`, `some`, `every`, `find` and `reduce`, and `findIndex`
-from `"tsverify"`, take a callback written right where it is used, as an arrow function with one expression
+`map`, `filter`, `some`, `every`, `find`, `reduce` and `toSorted`, and
+`findIndex` from `"tsverify"`, take a callback written right where it is used, as an arrow function with one expression
 as its body:
 
 ```ts
@@ -252,6 +252,7 @@ lines.map((l) => (l.qty * l.price) as Int<0, 100_000_000>)
 lines.filter((l) => l.qty > 0)
 lines.find((l) => l.sku === sku)                 // Line | undefined
 findIndex(lines, (l) => l.sku === sku)           // Nat | undefined, never -1
+lines.toSorted((a, b) => a.price - b.price)      // a sorted copy
 xs.reduce((n: Int<0, 10_000>, l) => Math.min(n + l.qty, 10_000) as Int<0, 10_000>, 0 as Int<0, 10_000>)
 ```
 
@@ -282,8 +283,19 @@ xs.reduce((n: Int<0, 10_000>, l) => Math.min(n + l.qty, 10_000) as Int<0, 10_000
   earlier (for `lastIndexOf`, later) one does. The methods `xs.findIndex`,
   `xs.indexOf` and `xs.lastIndexOf` are rejected: they return -1 when
   nothing matches, and `slice(-1)` and `at(-1)` read that as "from the end".
-- Not in the subset: `findLastIndex`; `sort`, `reverse` and the other
-  methods that change the array; `forEach` (use a loop); and callbacks with
+- `toSorted` needs a comparator: without one, JS compares elements as
+  strings (`[10, 9, 1]` gives `[1, 10, 9]`). The comparator is proved
+  *consistent* for every pair of values of the element type: `cmp(a, b)` and
+  `cmp(b, a)` have opposite signs (0 when equal), and `cmp(a, b) <= 0`,
+  `cmp(b, c) <= 0` give `cmp(a, c) <= 0`. JS leaves the order of an
+  inconsistent comparator (`() => 1`, a tie-break returning `1`) to the
+  engine; with a consistent one, its stable sort has one result, which is
+  what the proof models. Subtracting is proved not to overflow, or compare
+  instead: `a < b ? -1 : a > b ? 1 : 0`. Contracts see the order:
+  `r[k].price <= r[k + 1].price`. `toSorted` is ES2023 (Node 20, browsers
+  since 2023).
+- Not in the subset: `findLastIndex`; `sort` (it changes the array in place:
+  use `toSorted`), `reverse` and the other methods that change the array; `forEach` (use a loop); and callbacks with
   `{ ... }` bodies (use a loop).
 
 Verified files import only from `"tsverify"` and other `*.verified.ts`

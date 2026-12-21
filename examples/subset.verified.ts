@@ -250,7 +250,8 @@ export function callsMethod(xs: readonly Nat[]): readonly Nat[] {
 }
 
 export function sorted(xs: readonly Nat[]): readonly Nat[] {
-  return [...xs].sort(); // expect: array method `sort` is not in the verified subset
+  const copy: Nat[] = [...xs];
+  return copy.sort((a, b) => a - b); // expect: `sort` changes the array in place
 }
 
 export function collect(xs: readonly Nat[]): readonly Nat[] {
@@ -279,4 +280,8 @@ export function firstOverThree(xs: readonly Nat[]): Nat | undefined {
 
 export function key(line: string): string {
   return line.slice(0, indexOf(line, "=")); // expect: this may be `undefined`, where an integer is needed: check for `undefined` first
+}
+
+export function asStrings(xs: readonly Nat[]): readonly Nat[] {
+  return xs.toSorted(); // expect: `toSorted()` without a comparator compares elements as strings
 }

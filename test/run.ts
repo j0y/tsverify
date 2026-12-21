@@ -28,7 +28,7 @@ import {
   triangle,
   withTax,
 } from "../examples/ok.verified.ts";
-import { afterLast, allSmall, anyFree, bySku, cheapest, firstExpensive, firstIfAllNatural, firstMissingOrBig, restock, secondTurn, present, hasDuplicate, isReserved, itemCount, type Line, ordered, prices, shifted, skus, subtotals } from "../examples/callbacks.verified.ts";
+import { afterLast, allSmall, anyFree, byPrice, byQtyThenPriceDesc, bySku, descending, cheapest, firstExpensive, firstIfAllNatural, firstMissingOrBig, restock, secondTurn, present, hasDuplicate, isReserved, itemCount, type Line, ordered, prices, shifted, skus, subtotals } from "../examples/callbacks.verified.ts";
 import { add as addTodo, completeAll, evens, histogram, open as openTodos, removeAt, type Todo } from "../examples/arrays.verified.ts";
 import { baseName, beforeSpace, brackets, command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, secondField, setting, spaces, truncate } from "../examples/strings.verified.ts";
 import { totalOf } from "../examples/caller.ts";
@@ -153,6 +153,10 @@ test("the prelude computes what JS computes", () => {
     add(`TSV_AllOf<int>(${lit}, ${p})`, xs.every((x) => x > t));
     const opt = (d: string) => `(var r := ${d}; if r.TSV_Some? then r.TSV_value else -1)`;
     add(opt(`TSV_FindIndex<int>(${lit}, ${p})`), findIndex(xs, (x) => x > t) ?? -1);
+    // toSorted by tens, so equal keys are common and only stability decides their order.
+    const ys = Array.from({ length: rand(9) }, () => rand(60));
+    add(`TSV_SortBy<int>([${ys.join(", ")}], (a: int, b: int) => a / 10 - b / 10)`, `[${ys.toSorted((a, b) => Math.floor(a / 10) - Math.floor(b / 10)).join(", ")}]`);
+    add(`TSV_SortBy<int>([${ys.join(", ")}], (a: int, b: int) => b - a)`, `[${ys.toSorted((a, b) => b - a).join(", ")}]`);
     // A value that is often in the array, so both outcomes are covered.
     const v = xs.length && rand(2) ? xs[rand(xs.length)]! : t;
     const from = rand(xs.length + 1);
@@ -377,6 +381,11 @@ test("verified callbacks run as plain TypeScript", () => {
   assert.deepEqual([secondTurn(["x", "y", "x"], "x"), secondTurn(["x", "y"], "x"), secondTurn([], "x")], [2, undefined, undefined]);
   assert.deepEqual(afterLast([1, 2, 1, 3] as Nat[], 1 as Nat), [3]);
   assert.deepEqual(afterLast([2, 3] as Nat[], 1 as Nat), [2, 3]);
+  const mixed = [l("a", 2, 300), l("b", 1, 900), l("c", 2, 100), l("d", 1, 900)];
+  assert.deepEqual(byPrice(mixed).map((x) => x.sku), ["c", "a", "b", "d"]); // b and d tie: kept in order
+  assert.deepEqual(byQtyThenPriceDesc(mixed).map((x) => x.sku), ["b", "d", "a", "c"]);
+  assert.deepEqual(mixed.map((x) => x.sku), ["a", "b", "c", "d"]); // a copy: the input is unchanged
+  assert.deepEqual(descending([10, 9, 1, 10] as Nat[]), [10, 10, 9, 1]);
 });
 
 test("verified string code runs as plain TypeScript", () => {
