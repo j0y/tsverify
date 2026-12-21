@@ -202,3 +202,30 @@ export function exists(_p: (...xs: number[]) => boolean): boolean {
 export function implies(a: boolean, b: boolean): boolean {
   return !a || b;
 }
+
+/**
+ * The first position at or after `from` where `t` occurs in `s`, or `v` in `xs`;
+ * `undefined` when there is none (JS's `indexOf` gives -1, which `slice` reads
+ * as "from the end"). In verified files `from` is proved `0 <= from <= length`,
+ * and arrays hold integers, strings or booleans, which `===` compares by value.
+ */
+export function indexOf(s: string, t: string, from?: number): Nat | undefined;
+export function indexOf<T>(xs: readonly T[], v: NoInfer<T>, from?: number): Nat | undefined;
+export function indexOf(s: string | readonly unknown[], t: unknown, from: number = 0): Nat | undefined {
+  const i = typeof s === "string" ? s.indexOf(t as string, from) : s.indexOf(t, from);
+  return i < 0 ? undefined : (i as Nat);
+}
+
+/** The last position where `t` occurs in `s`, or `v` in `xs`, or `undefined` (JS's `lastIndexOf` gives -1). */
+export function lastIndexOf(s: string, t: string): Nat | undefined;
+export function lastIndexOf<T>(xs: readonly T[], v: NoInfer<T>): Nat | undefined;
+export function lastIndexOf(s: string | readonly unknown[], t: unknown): Nat | undefined {
+  const i = typeof s === "string" ? s.lastIndexOf(t as string) : s.lastIndexOf(t);
+  return i < 0 ? undefined : (i as Nat);
+}
+
+/** The first index whose element passes `p`, or `undefined` (JS's `findIndex` gives -1). */
+export function findIndex<T>(xs: readonly T[], p: (x: T, i: number) => boolean): Nat | undefined {
+  const i = xs.findIndex(p);
+  return i < 0 ? undefined : (i as Nat);
+}

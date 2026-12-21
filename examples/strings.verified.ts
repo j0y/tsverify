@@ -1,7 +1,7 @@
 // Strings: UTF-16 code units, as JS counts them. Indexes are proved in range,
 // `+` is proved not to pass the smallest engine's string length limit, and
 // only operations whose JS meaning is modelled exactly are allowed.
-import { type Int, type Nat, ensures, forall, implies, invariant } from "tsverify";
+import { type Int, type Nat, ensures, forall, implies, indexOf, invariant, lastIndexOf } from "tsverify";
 
 export type Digit = Int<0, 9>;
 
@@ -94,4 +94,36 @@ export function noSpaces(s: string): boolean {
     if (s.charCodeAt(i) === 32) return false;
   }
   return true;
+}
+
+export type Setting = { readonly key: string; readonly value: string };
+
+/** `"key=value"` split at the first `=`; `indexOf` gives `undefined`, never -1, when there is none. */
+export function setting(s: string): Setting | undefined {
+  const i = indexOf(s, "=");
+  if (i === undefined) return undefined;
+  return { key: s.slice(0, i), value: s.slice(i + 1) };
+}
+
+/** The part after the last `/`, or all of `s`. */
+export function baseName(s: string): string {
+  ensures((r: string) => r.length <= s.length);
+  const i = lastIndexOf(s, "/");
+  return i === undefined ? s : s.slice(i + 1);
+}
+
+/** The second field of `a,b,c`: `indexOf` can start after the first comma. */
+export function secondField(s: string): string | undefined {
+  const i = indexOf(s, ",");
+  if (i === undefined) return undefined;
+  const j = indexOf(s, ",", i + 1);
+  return j === undefined ? s.slice(i + 1) : s.slice(i + 1, j);
+}
+
+/** What `indexOf` proves: the match is there, and there is no earlier one. */
+export function beforeSpace(s: string): string {
+  ensures((r: string) => forall((k: number) => implies(0 <= k && k < r.length, r[k] !== " ")));
+  const i = indexOf(s, " ");
+  if (i === undefined) return s;
+  return s.slice(0, i);
 }

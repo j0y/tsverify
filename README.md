@@ -158,6 +158,15 @@ for fields.
 Contracts are exact math (no overflow inside them), like SPARK's
 overflow-eliminated mode.
 
+A contract must make sense for every result its type allows, not only the
+one the body returns: callers see the contract, not the body. So an index
+into the result is bounded in the contract itself, which also tells callers
+the index is safe to use:
+
+```ts
+ensures((r: Nat | undefined) => r === undefined || (r < xs.length && xs[r] > 0));
+```
+
 Multiplying two variables (`qty * price`) is nonlinear, which the solver
 can't bound by itself. tsverify bounds the product with the factors' `Int`
 ranges, so `Int<0, 1000> * Int<0, 1_000_000>` is proved to fit
@@ -208,21 +217,23 @@ so are `T[]` constants, parameters, fields and nested `T[][]`.
 
 ### Callbacks
 
-`map`, `filter`, `some`, `every`, `find` and `reduce` take a callback
-written right where it is used, as an arrow function with one expression
+`map`, `filter`, `some`, `every`, `find` and `reduce`, and `findIndex`
+from `"tsverify"`, take a callback written right where it is used, as an arrow function with one expression
 as its body:
 
 ```ts
 lines.map((l) => (l.qty * l.price) as Int<0, 100_000_000>)
 lines.filter((l) => l.qty > 0)
 lines.find((l) => l.sku === sku)                 // Line | undefined
+findIndex(lines, (l) => l.sku === sku)           // Nat | undefined, never -1
 xs.reduce((n: Int<0, 10_000>, l) => Math.min(n + l.qty, 10_000) as Int<0, 10_000>, 0 as Int<0, 10_000>)
 ```
 
 - The callback is proved for each element, knowing which element it is:
   an overflow or a bad index inside it is an error like anywhere else.
   Contracts see what it did: `map` keeps the length, `filter`'s results all
-  passed the test, `find`'s result passed it, and `every` holds afterwards.
+  passed the test, `find`'s result passed it, `findIndex`'s index passed it
+  and no earlier one did, and `every` holds afterwards.
 - Callbacks are pure: no assignments, `++` or `push` inside, and they can't
   call a function with loops. They may read variables around them.
 - They take the element and its index, not the array (`(x, i) => ...`).
@@ -239,10 +250,15 @@ xs.reduce((n: Int<0, 10_000>, l) => Math.min(n + l.qty, 10_000) as Int<0, 10_000
   function type is rejected, so `xs.filter(isValid)` must be
   `xs.filter((x) => isValid(x))`. Unverified code could otherwise pass a
   callback that throws or never returns.
-- Not in the subset: `findIndex`, `indexOf` and `lastIndexOf`, which return
-  -1 when nothing matches (use `find` or `includes`); `sort`, `reverse` and
-  the other methods that change the array; `forEach` (use a loop); and
-  callbacks with `{ ... }` bodies (use a loop).
+- `indexOf(xs, v, from?)` and `lastIndexOf(xs, v)` from `"tsverify"` find a
+  value in an array of integers, strings or booleans, as `Nat | undefined`;
+  `from` is proved `0 <= from <= length`. The position holds `v`, and no
+  earlier (for `lastIndexOf`, later) one does. The methods `xs.findIndex`,
+  `xs.indexOf` and `xs.lastIndexOf` are rejected: they return -1 when
+  nothing matches, and `slice(-1)` and `at(-1)` read that as "from the end".
+- Not in the subset: `findLastIndex`; `sort`, `reverse` and the other
+  methods that change the array; `forEach` (use a loop); and callbacks with
+  `{ ... }` bodies (use a loop).
 
 Verified files import only from `"tsverify"` and other `*.verified.ts`
 files, with named imports: types, records, unions, constants and functions.
@@ -326,9 +342,25 @@ meaning:
 | `a + b`, `s += t`, `` `${x}` `` | proved under the length limit; template pieces are strings, Ints (decimal, as JS prints them) and booleans |
 | `s.slice(start, end?)` | proved `0 <= start <= end <= length` (JS clamps, and counts negative indexes from the end) |
 | `s.includes(t)`, `s.startsWith(t)`, `s.endsWith(t)`, `===` | |
+| `indexOf(s, t, from?)`, `lastIndexOf(s, t)` from `"tsverify"` | return `Nat \| undefined`, never -1; `from` proved `0 <= from <= length` |
 
-Not supported: `indexOf`, `lastIndexOf` and `search`, which return -1 when
-nothing matches (use `includes`, `startsWith`, `endsWith` or a loop),
+The methods `s.indexOf`, `s.lastIndexOf` and `s.search` return -1 when
+nothing matches, and `slice(-1)` reads that as "from the end", so verified
+files use the functions instead. A position `i` they return is proved to
+hold `t`, with no earlier (for `lastIndexOf`, later) match, so `s.slice(0, i)`
+and `s.slice(i + t.length)` prove without help:
+
+```ts
+import { indexOf } from "tsverify";
+
+export function setting(s: string): Setting | undefined {
+  const i = indexOf(s, "=");
+  if (i === undefined) return undefined;
+  return { key: s.slice(0, i), value: s.slice(i + 1) };
+}
+```
+
+Not supported: the methods `indexOf`, `lastIndexOf` and `search` (above),
 `<` on strings, case conversion and anything locale- or
 Unicode-table-dependent (`toUpperCase("ß")` is `"SS"`), `trim`, `split`,
 `replace`, regular expressions, `Number(s)` / `parseInt` (parse digits with

@@ -1,5 +1,5 @@
 // Constructs outside the verified subset are rejected before any proof runs.
-import { type Int, type Nat, type SafeInt, decreases, requires } from "tsverify";
+import { type Int, type Nat, type SafeInt, decreases, findIndex, indexOf, requires } from "tsverify";
 import { half } from "./caller.ts"; // expect: verified code may only import from "tsverify" and other *.verified.ts files
 import { Qty } from "./records.verified.ts";
 
@@ -259,4 +259,20 @@ export function collect(xs: readonly Nat[]): readonly Nat[] {
 
 export function spaceAt(s: string): SafeInt {
   return s.indexOf(" ") as SafeInt; // expect: `indexOf` returns -1 when nothing matches
+}
+
+export function lastSpace(s: string): SafeInt {
+  return s.lastIndexOf(" ") as SafeInt; // expect: use `lastIndexOf(s, t)` from "tsverify", which returns `Nat | undefined`
+}
+
+export function rowAt(items: readonly (readonly Qty[])[], wanted: readonly Qty[]): Nat | undefined {
+  return indexOf(items, wanted); // expect: `indexOf` compares records and arrays by reference
+}
+
+export function overThree(x: Nat): boolean {
+  return x > 3;
+}
+
+export function firstOverThree(xs: readonly Nat[]): Nat | undefined {
+  return findIndex(xs, overThree); // expect: `findIndex` takes a callback written right here: `findIndex(xs, (x) => ...)`
 }

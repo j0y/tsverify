@@ -151,6 +151,42 @@ function TSV_Find<T>(a: seq<T>, p: int --> bool): (r: TSV_Option<T>)
   ensures r.TSV_Some? ==> exists i :: 0 <= i < |a| && p(i) && a[i] == r.TSV_value
   ensures r.TSV_None? ==> forall i {:trigger a[i]} {:trigger p(i)} :: 0 <= i < |a| ==> !p(i)
 { TSV_FindFrom(a, p, 0) }
+// tsverify's \`findIndex(xs, p)\`: the first index where p holds, or \`undefined\`.
+function TSV_FindIndexFrom<T>(a: seq<T>, p: int --> bool, n: int): (r: TSV_Option<int>)
+  requires 0 <= n <= |a|
+  requires forall i :: 0 <= i < |a| ==> p.requires(i)
+  ensures r.TSV_Some? ==> n <= r.TSV_value < |a| && p(r.TSV_value)
+  ensures r.TSV_Some? ==> forall i {:trigger a[i]} {:trigger p(i)} :: n <= i < r.TSV_value ==> !p(i)
+  ensures r.TSV_None? ==> forall i {:trigger a[i]} {:trigger p(i)} :: n <= i < |a| ==> !p(i)
+  decreases |a| - n
+{ if n == |a| then TSV_None else if p(n) then TSV_Some(n) else TSV_FindIndexFrom(a, p, n + 1) }
+function TSV_FindIndex<T>(a: seq<T>, p: int --> bool): (r: TSV_Option<int>)
+  requires forall i :: 0 <= i < |a| ==> p.requires(i)
+  ensures r.TSV_Some? ==> 0 <= r.TSV_value < |a| && p(r.TSV_value)
+  ensures r.TSV_Some? ==> forall i {:trigger a[i]} {:trigger p(i)} :: 0 <= i < r.TSV_value ==> !p(i)
+  ensures r.TSV_None? ==> forall i {:trigger a[i]} {:trigger p(i)} :: 0 <= i < |a| ==> !p(i)
+{ TSV_FindIndexFrom(a, p, 0) }
+// tsverify's \`indexOf(xs, v, from?)\` and \`lastIndexOf(xs, v)\` on arrays of
+// integers, strings and booleans, which JS compares by value as Dafny does.
+function TSV_ArrIndexOf<T(==)>(a: seq<T>, v: T, from: int): (r: TSV_Option<int>)
+  requires 0 <= from <= |a| # indexOf: \`from\` must be proved 0 <= from <= xs.length (JS clamps it, and counts negative values from the end)
+  ensures r.TSV_Some? ==> from <= r.TSV_value < |a| && a[r.TSV_value] == v
+  ensures r.TSV_Some? ==> forall k {:trigger a[k]} :: from <= k < r.TSV_value ==> a[k] != v
+  ensures r.TSV_None? ==> forall k {:trigger a[k]} :: from <= k < |a| ==> a[k] != v
+  decreases |a| - from
+{ if from == |a| then TSV_None else if a[from] == v then TSV_Some(from) else TSV_ArrIndexOf(a, v, from + 1) }
+function TSV_ArrLastIndexOfUpTo<T(==)>(a: seq<T>, v: T, n: int): (r: TSV_Option<int>)
+  requires 0 <= n <= |a|
+  ensures r.TSV_Some? ==> 0 <= r.TSV_value < n && a[r.TSV_value] == v
+  ensures r.TSV_Some? ==> forall k {:trigger a[k]} :: r.TSV_value < k < n ==> a[k] != v
+  ensures r.TSV_None? ==> forall k {:trigger a[k]} :: 0 <= k < n ==> a[k] != v
+  decreases n
+{ if n == 0 then TSV_None else if a[n - 1] == v then TSV_Some(n - 1) else TSV_ArrLastIndexOfUpTo(a, v, n - 1) }
+function TSV_ArrLastIndexOf<T(==)>(a: seq<T>, v: T): (r: TSV_Option<int>)
+  ensures r.TSV_Some? ==> 0 <= r.TSV_value < |a| && a[r.TSV_value] == v
+  ensures r.TSV_Some? ==> forall k {:trigger a[k]} :: r.TSV_value < k < |a| ==> a[k] != v
+  ensures r.TSV_None? ==> forall k {:trigger a[k]} :: 0 <= k < |a| ==> a[k] != v
+{ TSV_ArrLastIndexOfUpTo(a, v, |a|) }
 // reduce with a start value: the callback is proved for every accumulator of its type.
 function TSV_FoldUpTo<A(!new), T>(a: seq<T>, f: (A, int) --> A, init: A, n: int): A
   requires 0 <= n <= |a|
@@ -179,8 +215,8 @@ function TSV_Slice(s: JsString, i: int, j: int): JsString
 predicate TSV_StartsWith(s: JsString, t: JsString) { |t| <= |s| && s[..|t|] == t }
 predicate TSV_EndsWith(s: JsString, t: JsString) { |t| <= |s| && s[|s| - |t|..] == t }
 predicate TSV_OccursAt(s: JsString, t: JsString, k: int) { 0 <= k && k + |t| <= |s| && s[k..k + |t|] == t }
-// JS indexOf: the first position where t occurs, or -1. Only \`includes\` uses
-// it: \`indexOf\` itself is outside the subset, because -1 is easy to misuse.
+// JS indexOf: the first position where t occurs, or -1. The subset never shows
+// the -1: \`includes\` uses it, and tsverify's \`indexOf\` wraps it in TSV_IndexOfOpt.
 function TSV_IndexOf(s: JsString, t: JsString, from: nat): (r: int)
   decreases |s| - from
   ensures -1 <= r <= |s|
@@ -191,6 +227,42 @@ function TSV_IndexOf(s: JsString, t: JsString, from: nat): (r: int)
   if from + |t| > |s| then -1
   else if TSV_OccursAt(s, t, from) then from
   else TSV_IndexOf(s, t, from + 1)
+}
+// tsverify's \`indexOf(s, t, from?)\`: the first position at or after \`from\` where t occurs, or \`undefined\`.
+function TSV_IndexOfOpt(s: JsString, t: JsString, from: int): (r: TSV_Option<int>)
+  requires 0 <= from <= |s| # indexOf: \`from\` must be proved 0 <= from <= s.length (JS clamps it)
+  ensures r.TSV_Some? ==> from <= r.TSV_value && TSV_OccursAt(s, t, r.TSV_value)
+  ensures r.TSV_Some? ==> forall k :: from <= k < r.TSV_value ==> !TSV_OccursAt(s, t, k)
+  ensures r.TSV_None? ==> forall k :: from <= k ==> !TSV_OccursAt(s, t, k)
+  // The same for one code unit, in terms of \`s[k]\`, which is how contracts read it.
+  ensures |t| == 1 && r.TSV_Some? ==> s[r.TSV_value] == t[0] && forall k {:trigger s[k]} :: from <= k < r.TSV_value ==> s[k] != t[0]
+  ensures |t| == 1 && r.TSV_None? ==> forall k {:trigger s[k]} :: from <= k < |s| ==> s[k] != t[0]
+{
+  assert |t| == 1 ==> forall k {:trigger s[k]} :: 0 <= k < |s| ==> (TSV_OccursAt(s, t, k) <==> s[k] == t[0]);
+  var i := TSV_IndexOf(s, t, from); if i < 0 then TSV_None else TSV_Some(i)
+}
+// JS lastIndexOf: the last position where t occurs at or before k, or -1.
+function TSV_LastIndexOfFrom(s: JsString, t: JsString, k: int): (r: int)
+  requires k <= |s| - |t|
+  decreases k + 1
+  ensures -1 <= r && (r >= 0 ==> r <= k)
+  ensures r >= 0 ==> TSV_OccursAt(s, t, r)
+  ensures forall j :: r < j <= k ==> !TSV_OccursAt(s, t, j)
+{
+  if k < 0 then -1
+  else if TSV_OccursAt(s, t, k) then k
+  else TSV_LastIndexOfFrom(s, t, k - 1)
+}
+// tsverify's \`lastIndexOf(s, t)\`: the last position where t occurs, or \`undefined\`.
+function TSV_LastIndexOfOpt(s: JsString, t: JsString): (r: TSV_Option<int>)
+  ensures r.TSV_Some? ==> 0 <= r.TSV_value && TSV_OccursAt(s, t, r.TSV_value)
+  ensures r.TSV_Some? ==> forall k :: r.TSV_value < k ==> !TSV_OccursAt(s, t, k)
+  ensures r.TSV_None? ==> forall k :: !TSV_OccursAt(s, t, k)
+  ensures |t| == 1 && r.TSV_Some? ==> s[r.TSV_value] == t[0] && forall k {:trigger s[k]} :: r.TSV_value < k < |s| ==> s[k] != t[0]
+  ensures |t| == 1 && r.TSV_None? ==> forall k {:trigger s[k]} :: 0 <= k < |s| ==> s[k] != t[0]
+{
+  assert |t| == 1 ==> forall k {:trigger s[k]} :: 0 <= k < |s| ==> (TSV_OccursAt(s, t, k) <==> s[k] == t[0]);
+  var i := TSV_LastIndexOfFrom(s, t, |s| - |t|); if i < 0 then TSV_None else TSV_Some(i)
 }
 // \`\${n}\` for an integer: its decimal digits (JS writes no exponent below 10^21, and "0" for -0).
 function TSV_NatStr(n: nat): (r: seq<TSV_Unit>)
@@ -388,6 +460,7 @@ const CALLBACK_METHODS: Record<string, string[]> = {
   some: ["element", "index"],
   every: ["element", "index"],
   find: ["element", "index"],
+  findIndex: ["element", "index"],
   reduce: ["accumulator", "element", "index"],
 };
 
@@ -1667,7 +1740,11 @@ export class Translator {
     if (te && se && !ts.isArrayLiteralExpression(src) && this.isOptional(te) !== this.isOptional(se)) {
       throw new Unsupported(src, "an array of `T` can't be used as an array of `T | undefined` (or back); build it element by element");
     }
-    if (this.isOptional(target) && !this.isOptional(s) && !(s.flags & ts.TypeFlags.Undefined)) return `TSV_Some(${d})`;
+    if (this.isOptional(target) && !this.isOptional(s) && !(s.flags & ts.TypeFlags.Undefined)) {
+      // Dafny may infer a string as its base type, seq<TSV_Unit>, and TSV_Option
+      // is non-variant: name the type so the value is checked as a JsString.
+      return this.isStringish(s) ? `TSV_Option<JsString>.TSV_Some(${d})` : `TSV_Some(${d})`;
+    }
     return d;
   }
 
@@ -1923,20 +2000,34 @@ export class Translator {
   }
 
   /** \`xs.map(...)\`, \`xs.includes(v)\` and the other array methods in the subset. */
-  private arrayMethod(e: ts.CallExpression, callee: ts.PropertyAccessExpression, xs: string, c: Ctx): string {
-    const name = callee.name.text;
-    const arrT = this.typeOf(callee.expression);
+  /**
+   * An array method call, \`xs.name(...args)\`, or tsverify's \`findIndex(xs, ...args)\`
+   * (\`lib\`): \`arr\` is the array, \`xs\` its translation.
+   */
+  private arrayMethod(
+    e: ts.CallExpression,
+    name: string,
+    nameNode: ts.Node,
+    arr: ts.Expression,
+    args: readonly ts.Expression[],
+    xs: string,
+    c: Ctx,
+    lib = false,
+  ): string {
+    const arrT = this.typeOf(arr);
     const elemT = this.elementType(arrT)!;
-    if (["findIndex", "findLastIndex", "indexOf", "lastIndexOf"].includes(name)) {
+    if (!lib && ["findIndex", "findLastIndex", "indexOf", "lastIndexOf"].includes(name)) {
       throw new Unsupported(
-        callee.name,
+        nameNode,
         `\`${name}\` returns -1 when nothing matches, a number that is easy to misuse (\`xs.at(-1)\` and \`slice(-1)\` read from the end); ` +
-          "use `find` (which returns `undefined`) or `includes`, or a loop",
+          (name === "findIndex" || name === "indexOf" || name === "lastIndexOf"
+            ? `use \`${name}(xs, ...)\` from "tsverify", which returns \`Nat | undefined\`, or \`find\` or \`includes\``
+            : "use `findIndex(xs, ...)` from \"tsverify\", which returns `Nat | undefined`, or `find`, or a loop"),
       );
     }
     if (name === "includes") {
-      const v = e.arguments[0];
-      if (!v || e.arguments.length !== 1 || ts.isSpreadElement(v)) throw new Unsupported(e, "`includes` takes the value to look for");
+      const v = args[0];
+      if (!v || args.length !== 1 || ts.isSpreadElement(v)) throw new Unsupported(e, "`includes` takes the value to look for");
       const parts = elemT.isUnion() ? elemT.types.filter((t) => !(t.flags & ts.TypeFlags.Undefined)) : [elemT];
       if (!parts.every((t) => this.isNumberish(t) || this.isBoolish(t) || this.isStringish(t))) {
         throw new Unsupported(e, "`includes` compares records and arrays by reference; it only works on arrays of integers, strings or booleans");
@@ -1944,11 +2035,11 @@ export class Translator {
       return `(${this.coerce(this.expr(v, c), v, elemT)} in ${xs})`;
     }
     const roles = CALLBACK_METHODS[name];
-    if (!roles) throw new Unsupported(callee.name, `array method \`${name}\` is not in the verified subset`);
+    if (!roles) throw new Unsupported(nameNode, `array method \`${name}\` is not in the verified subset`);
 
-    const fn = e.arguments[0];
+    const fn = args[0];
     if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
-      throw new Unsupported(e, `\`${name}\` takes a callback written right here: \`xs.${name}((x) => ...)\``);
+      throw new Unsupported(e, `\`${name}\` takes a callback written right here: \`${lib ? `${name}(xs, (x) => ...)` : `xs.${name}((x) => ...)`}\``);
     }
     if (!ts.isArrowFunction(fn) || fn.modifiers?.length) throw new Unsupported(fn, "callbacks are plain arrow functions: `(x) => ...`");
     if (ts.isBlock(fn.body)) {
@@ -1962,12 +2053,14 @@ export class Translator {
       return p;
     });
     const want = name === "reduce" ? 2 : 1;
-    if (e.arguments.length !== want) {
+    if (args.length !== want) {
       throw new Unsupported(
         e,
         name === "reduce"
           ? "`reduce` needs a start value, `xs.reduce((acc, x) => ..., start)`: without one, an empty array throws"
-          : `\`${name}\` takes only the callback`,
+          : lib
+            ? `\`${name}\` takes the array and a callback, \`${name}(xs, (x) => ...)\``
+            : `\`${name}\` takes only the callback`,
       );
     }
 
@@ -1980,7 +2073,7 @@ export class Translator {
     const body: Ctx = { ...c, rename, allowMethodCall: false, inCallback: true };
     const bind = (p: ts.ParameterDeclaration | undefined, value: string, t: ts.Type) =>
       p ? `var ${dafnyName((p.name as ts.Identifier).text)}: ${this.dafnyTypeOf(t, p)} := ${value}; ` : "";
-    const arrayType = this.dafnyTypeOf(arrT, callee.expression);
+    const arrayType = this.dafnyTypeOf(arrT, arr);
     const lambda = (value: string, extra: ts.ParameterDeclaration[], skip: number) => {
       const [el, ix] = params.slice(skip);
       const binds = bind(el, `${a}[${i}]`, elemT) + (ix ? `var ${dafnyName((ix.name as ts.Identifier).text)}: int := ${i}; ` : "");
@@ -2010,8 +2103,9 @@ export class Translator {
       }
       case "some":
       case "every":
-      case "find": {
-        const f = { some: "TSV_AnyOf", every: "TSV_AllOf", find: "TSV_Find" }[name];
+      case "find":
+      case "findIndex": {
+        const f = { some: "TSV_AnyOf", every: "TSV_AllOf", find: "TSV_Find", findIndex: "TSV_FindIndex" }[name];
         const call = `${f}(${a}, ${lambda(this.boolExpr(fn.body, body), [], 0)})`;
         // On \`(T | undefined)[]\`, JS's find gives \`undefined\` both when nothing
         // matches and when the match is \`undefined\`: one level of TSV_Option.
@@ -2023,7 +2117,7 @@ export class Translator {
       }
       case "reduce": {
         const acc = params[0];
-        const init = e.arguments[1]!;
+        const init = args[1]!;
         const accT = acc ? this.checker.getTypeAtLocation(acc.name) : this.typeOf(init);
         if (this.checker.isArrayType(accT) || (accT.isUnion() && accT.types.some((t) => this.checker.isArrayType(t)))) {
           throw new Unsupported(init, "`reduce` can't build an array (its length can't be proved for every accumulator); use `map`, `filter` or a loop");
@@ -2036,7 +2130,7 @@ export class Translator {
         return `(${head}TSV_Reduce(${a}, ${f}, ${this.coerce(this.expr(init, c), init, accT)}))`;
       }
     }
-    throw new Unsupported(callee.name, `array method \`${name}\` is not in the verified subset`);
+    throw new Unsupported(nameNode, `array method \`${name}\` is not in the verified subset`);
   }
 
   /** The Dafny type for a TS type, as \`type()\` gives it for the type as written. */
@@ -2203,6 +2297,32 @@ export class Translator {
     throw new Unsupported(e.operatorToken, `operator \`${e.operatorToken.getText(this.sf)}\` is not supported yet`);
   }
 
+  /** tsverify's \`indexOf(s, t, from?)\` and \`lastIndexOf(s, t)\`, on strings or arrays: positions as \`Nat | undefined\`, never -1. */
+  private libSearch(e: ts.CallExpression, lib: "indexOf" | "lastIndexOf", c: Ctx): string {
+    const args = e.arguments;
+    const max = lib === "indexOf" ? 3 : 2;
+    if (args.length < 2 || args.length > max || args.some((a) => ts.isSpreadElement(a))) {
+      throw new Unsupported(e, lib === "indexOf" ? "`indexOf` takes a string or array, what to look for and an optional start" : "`lastIndexOf` takes a string or array and what to look for");
+    }
+    const from = () => (args[2] ? this.intExpr(args[2], c) : "0");
+    const arrT = this.typeOf(args[0]!);
+    if (this.checker.isArrayType(arrT)) {
+      const elemT = this.elementType(arrT)!;
+      const parts = elemT.isUnion() ? elemT.types.filter((t) => !(t.flags & ts.TypeFlags.Undefined)) : [elemT];
+      if (!parts.every((t) => this.isNumberish(t) || this.isBoolish(t) || this.isStringish(t))) {
+        throw new Unsupported(e, `\`${lib}\` compares records and arrays by reference; it only works on arrays of integers, strings or booleans (use \`findIndex\`)`);
+      }
+      const xs = this.expr(args[0]!, c);
+      const v = this.coerce(this.expr(args[1]!, c), args[1]!, elemT);
+      if (lib === "lastIndexOf") return `TSV_ArrLastIndexOf(${xs}, ${v})`;
+      return this.mark(e, `TSV_ArrIndexOf(${xs}, ${v}, ${from()})`);
+    }
+    const s = this.stringExpr(args[0]!, c);
+    const t = this.stringExpr(args[1]!, c);
+    if (lib === "lastIndexOf") return `TSV_LastIndexOfOpt(${s}, ${t})`;
+    return this.mark(e, `TSV_IndexOfOpt(${s}, ${t}, ${from()})`);
+  }
+
   /** The string methods whose JS meaning the prelude models exactly, for the arguments it allows. */
   private stringMethod(e: ts.CallExpression, callee: ts.PropertyAccessExpression, c: Ctx): string {
     if (callee.questionDotToken || e.questionDotToken) throw new Unsupported(e, "`?.` is not supported: check for `undefined` first");
@@ -2227,7 +2347,7 @@ export class Translator {
         throw new Unsupported(
           callee.name,
           `\`${name}\` returns -1 when nothing matches, a number that is easy to misuse (\`slice(-1)\` reads from the end); ` +
-            "use `includes`, `startsWith` or `endsWith`, or a loop over `s[i]`",
+            `use \`${name === "search" ? "indexOf" : name}(s, t)\` from "tsverify", which returns \`Nat | undefined\`, or \`includes\`, \`startsWith\` or \`endsWith\``,
         );
       case "includes":
         n(1);
@@ -2265,6 +2385,12 @@ export class Translator {
       if (!a || !b || e.arguments.length !== 2) throw new Unsupported(e, "implies takes two arguments");
       return `(${this.boolExpr(a, inner)} ==> ${this.boolExpr(b, inner)})`;
     }
+    if (lib === "indexOf" || lib === "lastIndexOf") return this.libSearch(e, lib, inner);
+    if (lib === "findIndex") {
+      const [arr, ...rest] = e.arguments;
+      if (!arr || !this.checker.isArrayType(this.typeOf(arr))) throw new Unsupported(e, "`findIndex` takes an array and a callback, `findIndex(xs, (x) => ...)`");
+      return this.arrayMethod(e, "findIndex", e.expression, arr, rest, this.expr(arr, inner), inner, true);
+    }
     if (lib) throw new Unsupported(e, `${lib}(...) is only allowed as a statement`);
 
     const fi = this.userFunction(callee);
@@ -2295,7 +2421,7 @@ export class Translator {
         return `TSV_ArrSlice(${xs}, ${this.intExpr(e.arguments[0]!, inner)}, ${end})`;
       }
       if (callee.name.text === "push") throw new Unsupported(e, "`push` is only allowed as a statement");
-      return this.arrayMethod(e, callee, xs, inner);
+      return this.arrayMethod(e, callee.name.text, callee.name, callee.expression, e.arguments, xs, inner);
     }
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Math") {
       const name = callee.name.text;

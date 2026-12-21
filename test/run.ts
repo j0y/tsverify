@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { ESLint } from "eslint";
-import { arrayOf, Bool, type Int, literal, type Nat, Nat as NatRange, optional, record, type SafeInt, Str, union } from "tsverify";
+import { arrayOf, Bool, findIndex, indexOf, type Int, lastIndexOf, literal, type Nat, Nat as NatRange, optional, record, type SafeInt, Str, union } from "tsverify";
 import tsverifyEslint from "tsverify/eslint";
 import { isVerifiedPath, proveFiles } from "../src/check.ts";
 import { runPrelude, verifyFile, verifyPrelude } from "../src/verify.ts";
@@ -26,9 +26,9 @@ import {
   triangle,
   withTax,
 } from "../examples/ok.verified.ts";
-import { allSmall, anyFree, bySku, cheapest, firstIfAllNatural, firstMissingOrBig, present, hasDuplicate, isReserved, itemCount, type Line, ordered, prices, shifted, skus, subtotals } from "../examples/callbacks.verified.ts";
+import { afterLast, allSmall, anyFree, bySku, cheapest, firstExpensive, firstIfAllNatural, firstMissingOrBig, restock, secondTurn, present, hasDuplicate, isReserved, itemCount, type Line, ordered, prices, shifted, skus, subtotals } from "../examples/callbacks.verified.ts";
 import { add as addTodo, completeAll, evens, histogram, open as openTodos, removeAt, type Todo } from "../examples/arrays.verified.ts";
-import { command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, spaces } from "../examples/strings.verified.ts";
+import { baseName, beforeSpace, command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, secondField, setting, spaces } from "../examples/strings.verified.ts";
 import { totalOf } from "../examples/caller.ts";
 import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, type Move, nudge, reduce, replayRight, setTo, START, stepRight, weight } from "../examples/unions.verified.ts";
 import { addOne, type Cart, Cart as CartChecker, cartTotal, discount, EMPTY_CART, type Item, makeItem, type Qty, withCoupon } from "../examples/records.verified.ts";
@@ -104,6 +104,11 @@ test("the prelude computes what JS computes", () => {
     const s = str();
     const t = rand(3) ? str().slice(0, rand(3)) : s.slice(rand(s.length + 1));
     add(`TSV_IndexOf(${units(s)}, ${units(t)}, 0)`, s.indexOf(t));
+    // tsverify's indexOf / lastIndexOf, with \`undefined\` shown as -1.
+    const opt = (d: string) => `(var r := ${d}; if r.TSV_Some? then r.TSV_value else -1)`;
+    const from = rand(s.length + 1);
+    add(opt(`TSV_IndexOfOpt(${units(s)}, ${units(t)}, ${from})`), indexOf(s, t, from) ?? -1);
+    add(opt(`TSV_LastIndexOfOpt(${units(s)}, ${units(t)})`), lastIndexOf(s, t) ?? -1);
     add(`TSV_StartsWith(${units(s)}, ${units(t)})`, s.startsWith(t));
     add(`TSV_EndsWith(${units(s)}, ${units(t)})`, s.endsWith(t));
     add(`TSV_Concat(${units(s)}, ${units(t)})`, units(s + t));
@@ -143,6 +148,13 @@ test("the prelude computes what JS computes", () => {
     add(`TSV_FilterIdx<int>(${lit}, ${p}, ${xs.length})`, `[${xs.flatMap((x, i) => (x > t ? [i] : [])).join(", ")}]`);
     add(`TSV_AnyOf<int>(${lit}, ${p})`, xs.some((x) => x > t));
     add(`TSV_AllOf<int>(${lit}, ${p})`, xs.every((x) => x > t));
+    const opt = (d: string) => `(var r := ${d}; if r.TSV_Some? then r.TSV_value else -1)`;
+    add(opt(`TSV_FindIndex<int>(${lit}, ${p})`), findIndex(xs, (x) => x > t) ?? -1);
+    // A value that is often in the array, so both outcomes are covered.
+    const v = xs.length && rand(2) ? xs[rand(xs.length)]! : t;
+    const from = rand(xs.length + 1);
+    add(opt(`TSV_ArrIndexOf<int>(${lit}, ${v}, ${from})`), indexOf(xs, v, from) ?? -1);
+    add(opt(`TSV_ArrLastIndexOf<int>(${lit}, ${v})`), lastIndexOf(xs, v) ?? -1);
     const found = xs.find((x) => x > t);
     add(`(var r := TSV_Find<int>(${lit}, ${p}); if r.TSV_Some? then r.TSV_value else 999)`, found ?? 999);
     const f = `(acc: int, i: int) requires 0 <= i < ${xs.length} => acc * 3 + ${lit}[i]`;
@@ -334,6 +346,13 @@ test("verified callbacks run as plain TypeScript", () => {
   assert.deepEqual(present([undefined, 5, undefined, 2] as never), [5, 2]);
   assert.equal(firstMissingOrBig([undefined, 5] as never), undefined);
   assert.equal(firstMissingOrBig([1, 5] as never), 5);
+  const stock = [l("a", 1, 500), l("b", 2, 2000)];
+  assert.deepEqual(restock(stock, "b", 9 as Int<0, 100>), [stock[0], { sku: "b", qty: 9, price: 2000 }]);
+  assert.equal(restock(stock, "c", 9 as Int<0, 100>), stock);
+  assert.deepEqual([firstExpensive(stock), firstExpensive(stock.slice(0, 1))], [1, undefined]);
+  assert.deepEqual([secondTurn(["x", "y", "x"], "x"), secondTurn(["x", "y"], "x"), secondTurn([], "x")], [2, undefined, undefined]);
+  assert.deepEqual(afterLast([1, 2, 1, 3] as Nat[], 1 as Nat), [3]);
+  assert.deepEqual(afterLast([2, 3] as Nat[], 1 as Nat), [2, 3]);
 });
 
 test("verified string code runs as plain TypeScript", () => {
@@ -348,6 +367,11 @@ test("verified string code runs as plain TypeScript", () => {
   assert.deepEqual(["/start", "/quit", "/other", "hi"].map(command), [1, 2, 3, 0]);
   assert.equal(repeat("ab", 3 as Int<0, 100>), "ababab");
   assert.equal(spaces("a b  c"), 3);
+  assert.deepEqual([setting("a=b=c"), setting("ab")], [{ key: "a", value: "b=c" }, undefined]);
+  assert.deepEqual(["a/b/c", "c", "a/"].map(baseName), ["c", "c", ""]);
+  assert.deepEqual(["a,b,c", "a,b", "a"].map(secondField), ["b", "b", undefined]);
+  assert.deepEqual(["one two", "solo"].map(beforeSpace), ["one", "solo"]);
+  assert.deepEqual([indexOf("abc", ""), indexOf("abc", "", 3), lastIndexOf("abc", ""), indexOf("abc", "d")], [0, 3, 3, undefined]);
   assert.deepEqual([noSpaces("abc"), noSpaces("a c")], [true, false]);
 });
 

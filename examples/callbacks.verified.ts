@@ -1,9 +1,10 @@
 // Callbacks: `map`, `filter`, `some`, `every`, `find`, `reduce` with a start
 // value, and `includes`. A callback is an arrow function written right here
 // with one expression as its body; it is proved for each element, knowing
-// which element it is. There is no `findIndex` or `indexOf`: they return -1
-// when nothing matches. Use `find` (`undefined`) or `includes`.
-import { type Int, type Nat, ensures, forall, implies, invariant } from "tsverify";
+// which element it is. The methods `findIndex` and `indexOf` return -1 when
+// nothing matches; use the functions from "tsverify", which return
+// `Nat | undefined`, or `find` and `includes`.
+import { type Int, type Nat, ensures, findIndex, forall, implies, indexOf, invariant, lastIndexOf } from "tsverify";
 
 export type Cents = Int<0, 1_000_000>;
 export type Line = { readonly sku: string; readonly qty: Int<0, 100>; readonly price: Cents };
@@ -101,4 +102,36 @@ export function present(xs: readonly (Nat | undefined)[]): readonly Nat[] {
 /** On `(T | undefined)[]`, `find` returns `undefined` for "no match" and for a matching `undefined` alike. */
 export function firstMissingOrBig(xs: readonly (Nat | undefined)[]): Nat | undefined {
   return xs.find((x) => x === undefined || x > 3);
+}
+
+/** findIndex: where the first match is, to replace it. */
+export function restock(lines: readonly Line[], sku: string, qty: Int<0, 100>): readonly Line[] {
+  ensures((r: readonly Line[]) => r.length === lines.length);
+  const i = findIndex(lines, (l) => l.sku === sku);
+  if (i === undefined) return lines;
+  const line: Line = { sku, qty, price: lines[i].price };
+  return [...lines.slice(0, i), line, ...lines.slice(i + 1)];
+}
+
+/** findIndex proves the match passes the test, and nothing before it does. */
+export function firstExpensive(lines: readonly Line[]): Nat | undefined {
+  ensures((r: Nat | undefined) => r === undefined || (r < lines.length && lines[r].price > 1000));
+  ensures((r: Nat | undefined) =>
+    r === undefined || forall((k: number) => implies(0 <= k && k < r, lines[k].price <= 1000)),
+  );
+  return findIndex(lines, (l) => l.price > 1000);
+}
+
+/** indexOf on an array of strings, with a start: the second occurrence. */
+export function secondTurn(players: readonly string[], name: string): Nat | undefined {
+  const first = indexOf(players, name);
+  if (first === undefined) return undefined;
+  return indexOf(players, name, first + 1);
+}
+
+/** lastIndexOf: what follows the last occurrence, which can't hold it. */
+export function afterLast(xs: readonly Nat[], v: Nat): readonly Nat[] {
+  ensures((r: readonly Nat[]) => !r.includes(v));
+  const i = lastIndexOf(xs, v);
+  return i === undefined ? xs : xs.slice(i + 1);
 }

@@ -1,6 +1,6 @@
 // Deliberate bugs. Each one is marked with an `expect:` comment holding part of
 // the error the verifier must report on that line; no other line may get one.
-import { type Int, type Nat, type SafeInt, ensures, requires } from "tsverify";
+import { type Int, type Nat, type SafeInt, ensures, findIndex, indexOf, requires } from "tsverify";
 import { addOne, type Item } from "./records.verified.ts";
 
 export type Percent = Int<0, 100>;
@@ -148,4 +148,32 @@ export function total(xs: readonly Nat[]): Nat {
 
 export function bumpAll(xs: readonly Int<0, 9>[]): readonly Int<0, 9>[] {
   return xs.map((x) => (x + 1) as Int<0, 9>); // expect: may be outside
+}
+
+export function nextComma(s: string, from: Nat): Nat | undefined {
+  return indexOf(s, ",", from); // expect: `from` must be proved 0 <= from <= s.length
+}
+
+export function afterSpace(s: string): string {
+  const i = indexOf(s, " ");
+  return s.slice(i === undefined ? 0 : i + 2); // expect: slice(start, end) needs 0 <= start <= end <= length
+}
+
+export function nextZero(xs: readonly Nat[], from: Nat): Nat | undefined {
+  return indexOf(xs, 0 as Nat, from); // expect: `from` must be proved 0 <= from <= xs.length
+}
+
+export function afterBig(xs: readonly Nat[]): Nat {
+  const i = findIndex(xs, (x) => x > 3);
+  return i === undefined ? (0 as Nat) : xs[i + 1]; // expect: index may be out of range
+}
+
+export function firstPositive(xs: readonly Nat[]): Nat | undefined {
+  ensures((r: Nat | undefined) => r === undefined || xs[r] > 0); // expect: a contract must make sense for every result its type allows
+  return findIndex(xs, (x) => x > 0);
+}
+
+function positiveAt(xs: readonly Nat[], i: Nat): Nat {
+  requires(xs[i] > 0); // expect: a precondition must make sense for every argument
+  return xs[i];
 }

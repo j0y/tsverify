@@ -235,8 +235,41 @@ function parseDafny(
   return out.sort((a, b) => a.line - b.line || a.col - b.col);
 }
 
-/** Rewrites Dafny's message in terms of the TypeScript source. */
+/** \`ensures\` or \`requires\` when \`node\` is inside one. */
+function contractOf(node: ts.Node): "ensures" | "requires" | undefined {
+  for (let n: ts.Node | undefined = node; n; n = n.parent) {
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) {
+      const name = n.expression.text;
+      if (name === "ensures" || name === "requires") return name;
+    }
+    if (ts.isFunctionDeclaration(n)) return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Rewrites Dafny's message in terms of the TypeScript source. An index in a
+ * contract must be in range for every result (or argument) the types allow:
+ * the contract is all a caller sees, so it has to state the bound itself.
+ */
 function explain(
+  e: DafnyEntry,
+  node: ts.Node,
+  tr: Translation,
+  diag: (node: ts.Node, message: string, source: Diagnostic["source"]) => Diagnostic,
+): string {
+  const m = explainBare(e, node, tr, diag);
+  const contract = /index may be out of range|value may be `undefined`/.test(m) ? contractOf(node) : undefined;
+  if (contract === "ensures") {
+    return `${m}: a contract must make sense for every result its type allows, not just the one returned (callers see only the contract), so bound it first: \`r === undefined || (r < xs.length && ...)\``;
+  }
+  if (contract === "requires") {
+    return `${m}: a precondition must make sense for every argument, so bound it first: \`i < xs.length && ...\``;
+  }
+  return m;
+}
+
+function explainBare(
   e: DafnyEntry,
   node: ts.Node,
   tr: Translation,
