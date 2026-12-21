@@ -1768,7 +1768,13 @@ export class Translator {
   }
 
   private intExpr(e: ts.Expression, c: Ctx): string {
-    if (!this.isNumberish(this.typeOf(e))) throw new Unsupported(e, "expected an integer");
+    const t = this.typeOf(e);
+    if (!this.isNumberish(t)) {
+      if (this.isOptional(t) && (t as ts.UnionType).types.every((x) => x.flags & ts.TypeFlags.Undefined || this.isNumberish(x))) {
+        throw new Unsupported(e, "this may be `undefined`, where an integer is needed: check for `undefined` first");
+      }
+      throw new Unsupported(e, "expected an integer");
+    }
     return this.expr(e, c);
   }
 

@@ -316,6 +316,12 @@ function explainBare(
     }
     return "assertion may not hold";
   }
-  if (/loop invariant/.test(m) || /invariant/.test(m)) return m.replace("could not be proved", "may not hold");
+  // Dafny: "this invariant could not be proved to be maintained by the loop",
+  // "this loop invariant could not be proved on entry".
+  if (/invariant/.test(m)) {
+    if (/maintained/.test(m)) return "loop invariant may not be kept: it may hold before an iteration but not after it";
+    if (/on entry/.test(m)) return "loop invariant may not hold when the loop starts";
+    return "loop invariant may not hold";
+  }
   return m + see;
 }

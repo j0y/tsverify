@@ -276,3 +276,7 @@ export function overThree(x: Nat): boolean {
 export function firstOverThree(xs: readonly Nat[]): Nat | undefined {
   return findIndex(xs, overThree); // expect: `findIndex` takes a callback written right here: `findIndex(xs, (x) => ...)`
 }
+
+export function key(line: string): string {
+  return line.slice(0, indexOf(line, "=")); // expect: this may be `undefined`, where an integer is needed: check for `undefined` first
+}

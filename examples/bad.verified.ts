@@ -1,6 +1,6 @@
 // Deliberate bugs. Each one is marked with an `expect:` comment holding part of
 // the error the verifier must report on that line; no other line may get one.
-import { type Int, type Nat, type SafeInt, ensures, findIndex, indexOf, requires } from "tsverify";
+import { type Int, type Nat, type SafeInt, ensures, findIndex, indexOf, invariant, requires } from "tsverify";
 import { addOne, type Item } from "./records.verified.ts";
 
 export type Percent = Int<0, 100>;
@@ -176,4 +176,21 @@ export function firstPositive(xs: readonly Nat[]): Nat | undefined {
 function positiveAt(xs: readonly Nat[], i: Nat): Nat {
   requires(xs[i] > 0); // expect: a precondition must make sense for every argument
   return xs[i];
+}
+
+export function countUp(n: Int<0, 100>): Nat {
+  let k = 0;
+  for (let i = 0; i < n; i++) {
+    invariant(0 <= k && k <= 10); // expect: loop invariant may not be kept: it may hold before an iteration but not after it
+    k++;
+  }
+  return k as Nat;
+}
+
+export function startHigh(n: Int<0, 100>): Nat {
+  let k = 50;
+  for (let i = 0; i < n; i++) {
+    invariant(0 <= k && k <= 10); // expect: loop invariant may not hold when the loop starts
+  }
+  return k as Nat;
 }

@@ -49,6 +49,12 @@ The project's `*.verified.ts` files come from the `tsconfig.json` found from
 the current directory. They must stay inside the subset; anything outside it
 is an error, never silently skipped.
 
+The project can use any TypeScript version, 7 included: tsverify depends on
+its own TypeScript 5.9 for reading the files it proves, and npm installs that
+copy under `node_modules/tsverify` when the project's differs. The optional
+lint rules are the one place the version matters: typescript-eslint supports
+TypeScript below 6.1, while oxlint (below) works with 7.
+
 npm builds `dist/` on install (the `prepare` script). Verified code imports
 `tsverify` at runtime; everything it exports is a no-op or a non-throwing
 check, and its types ship as `.d.ts`.
@@ -405,11 +411,18 @@ export default tseslint.config(
 );
 ```
 
-**Oxlint** (tested with 1.98, `--type-aware` with `oxlint-tsgolint`): the
-same rules under `typescript/`. Oxlint has no `no-restricted-syntax`, so
-unchecked indexing isn't caught.
+**Oxlint** (tested with 1.98, `--type-aware` with `oxlint-tsgolint`, on
+TypeScript 7.1): the same rules under `typescript/`. Oxlint has no
+`no-restricted-syntax`, so unchecked indexing isn't caught. It skips what
+`.gitignore` lists but not `node_modules` on its own, hence the
+`ignorePatterns` (without them it lints every dependency, for minutes).
+```sh
+npm install -D oxlint oxlint-tsgolint
+npx oxlint --type-aware
+```
 ```json
 {
+  "ignorePatterns": ["node_modules/"],
   "plugins": ["typescript"],
   "rules": {
     "typescript/no-unsafe-type-assertion": "error",
