@@ -339,7 +339,7 @@ return { ...item, qty: (item.qty + 1) as Qty };     // a copy with `qty` replace
 A record literal needs its type from context (an annotation, a parameter or
 the return type), and a spread must come first. Not supported: optional fields
 (`x?:`; write `x: T | undefined`), inline record types, `extends`, generics,
-`?.`, destructuring, and recursive records, since an unverified caller could
+destructuring, and recursive records, since an unverified caller could
 pass a cycle and a loop walking it would never end. TypeScript lets a record
 with extra fields, or another record of the same shape, stand in for a
 record; verified code may not, and must build a new value of the right type.
@@ -357,6 +357,11 @@ export function unitOf(s: string): Unit | undefined {
   return s === "km" || s === "mi" ? (s as Unit) : undefined;   // proved
 }
 ```
+
+`?.` reads through a value that may be `undefined`: `c.address?.city`,
+`c.tags?.length`, `c.tags?.find(...)`. If it is `undefined`, so is the whole
+chain, as in JS; a field that is itself `T | undefined` isn't wrapped twice.
+Not on a union's tag, and not `f?.()`.
 
 Tagged unions list their variants inline; the tag is the field each variant
 gives a different string (any name, usually `kind` or `type`):

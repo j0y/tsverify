@@ -99,10 +99,6 @@ export function untyped(): SafeInt {
   return p.x;
 }
 
-export function chained(p: Point | undefined): SafeInt | undefined {
-  return p?.x; // expect: `?.` is not supported
-}
-
 export type Op =
   | { readonly kind: "add"; readonly n: SafeInt }
   | { readonly kind: "neg" };

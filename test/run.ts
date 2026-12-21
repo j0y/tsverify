@@ -33,7 +33,7 @@ import { add as addTodo, completeAll, doneCount, evens, firstOpenTitles, hasTitl
 import { baseName, beforeSpace, brackets, command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, secondField, setting, spaces, truncate } from "../examples/strings.verified.ts";
 import { totalOf } from "../examples/caller.ts";
 import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, metres, type Move, nextSlot, nudge, otherUnit, rotate, turnOf, rateLabel, reduce, replayRight, setTo, START, stepRight, toggled, Unit, unitOf, weight } from "../examples/unions.verified.ts";
-import { addOne, type Cart, Cart as CartChecker, cartTotal, discount, EMPTY_CART, type Item, makeItem, type Qty, withCoupon } from "../examples/records.verified.ts";
+import { addOne, type Cart, Cart as CartChecker, cartTotal, cityOf, cityOrUnknown, type Customer, discount, EMPTY_CART, firstLongTag, type Item, makeItem, type Qty, tagCount, withCoupon, zipOf } from "../examples/records.verified.ts";
 
 interface Found {
   line: number;
@@ -403,6 +403,16 @@ test("verified callbacks run as plain TypeScript", () => {
   assert.deepEqual(byQtyThenPriceDesc(mixed).map((x) => x.sku), ["b", "d", "a", "c"]);
   assert.deepEqual(mixed.map((x) => x.sku), ["a", "b", "c", "d"]); // a copy: the input is unchanged
   assert.deepEqual(descending([10, 9, 1, 10] as Nat[]), [10, 10, 9, 1]);
+});
+
+test("optional chains run as plain TypeScript", () => {
+  const full: Customer = { name: "A", address: { city: "Oslo", zip: "0150" }, tags: ["vip", "north"] };
+  const bare: Customer = { name: "B", address: undefined, tags: undefined };
+  assert.deepEqual([cityOf(full), cityOf(bare), cityOf(undefined)], ["Oslo", undefined, undefined]);
+  assert.deepEqual([cityOrUnknown(full), cityOrUnknown(bare)], ["Oslo", "unknown"]);
+  assert.deepEqual([zipOf(full), zipOf(bare), zipOf({ ...full, address: { city: "X", zip: undefined } })], ["0150", undefined, undefined]);
+  assert.deepEqual([tagCount(full), tagCount(bare)], [2, 0]);
+  assert.deepEqual([firstLongTag(full), firstLongTag(bare)], ["north", undefined]);
 });
 
 test("verified string code runs as plain TypeScript", () => {

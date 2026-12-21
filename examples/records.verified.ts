@@ -65,3 +65,32 @@ export function makeItem(id: Nat, price: Cents): Item {
   const item: Item = { id, qty: 1 as Qty, price };
   return item;
 }
+
+// `?.` reads through something that may be `undefined`: if it is, so is the
+// whole chain, as in JS. A field that is itself optional isn't wrapped twice.
+export type Address = { readonly city: string; readonly zip: string | undefined };
+export type Customer = {
+  readonly name: string;
+  readonly address: Address | undefined;
+  readonly tags: readonly string[] | undefined;
+};
+
+export function cityOf(c: Customer | undefined): string | undefined {
+  return c?.address?.city;
+}
+
+export function cityOrUnknown(c: Customer): string {
+  return c.address?.city ?? "unknown";
+}
+
+export function zipOf(c: Customer): string | undefined {
+  return c.address?.zip;
+}
+
+export function tagCount(c: Customer): Nat {
+  return (c.tags?.length ?? 0) as Nat;
+}
+
+export function firstLongTag(c: Customer): string | undefined {
+  return c.tags?.find((t) => t.length > 3);
+}

@@ -1865,7 +1865,81 @@ export class Translator {
   }
 
   private typeOf(e: ts.Expression): ts.Type {
-    return this.checker.getTypeAtLocation(e);
+    return this.chainTypes.get(e) ?? this.checker.getTypeAtLocation(e);
+  }
+
+  // ---- optional chains: \`a?.b.c\` ------------------------------------------
+
+  /** Inside an optional chain: the receiver, unwrapped, as Dafny. */
+  private chainSubst = new Map<ts.Node, string>();
+  /** Inside an optional chain: types without the chain's \`undefined\`. */
+  private chainTypes = new Map<ts.Node, ts.Type>();
+  /** \`?.\` tokens being translated as their chain, so not rejected. */
+  private chainOk = new Set<ts.Node>();
+  /** Chain ends being translated, so not entered again. */
+  private chainEnds = new Set<ts.Node>();
+
+  /**
+   * \`a?.b.c\`: if \`a\` is \`undefined\`, the whole chain is, as in JS; otherwise
+   * it is \`a.b.c\` (made optional unless it already is). With several \`?.\`,
+   * the receiver is itself a chain, translated the same way.
+   */
+  private optionalChain(e: ts.Expression, c: Ctx): string {
+    // The last \`?.\` before e: what is left of the chain hangs on its receiver.
+    const between: ts.Expression[] = [];
+    let k: ts.Expression = e;
+    const qd = (n: ts.Node) =>
+      (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) || ts.isCallExpression(n)) && !!n.questionDotToken;
+    while (!qd(k)) {
+      if (!(ts.isPropertyAccessExpression(k) || ts.isElementAccessExpression(k) || ts.isCallExpression(k) || ts.isNonNullExpression(k))) {
+        throw new Unsupported(e, "unexpected optional chain");
+      }
+      k = k.expression;
+      between.push(k);
+    }
+    if (ts.isCallExpression(k)) throw new Unsupported(k, "`f?.()` is not supported: functions can't be passed around in verified code");
+    const recv = (k as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression;
+    const n = this.tempCounter++;
+    const o = `o'${n}`;
+    const recvType = this.typeOf(recv);
+    const option = this.asOption(recv, { ...c, allowMethodCall: false });
+    // The value the chain would have on a present receiver: optional only if its own type is.
+    const ownType = (x: ts.Expression): ts.Type => {
+      if (ts.isPropertyAccessExpression(x)) {
+        const sym = this.checker.getSymbolAtLocation(x.name);
+        if (sym) return this.checker.getTypeOfSymbol(sym);
+      }
+      // In a chain, a call's signature has the chain's \`undefined\` added and the
+      // API can't tell it apart. Of the methods allowed here only \`find\` returns
+      // \`T | undefined\` itself; for it, the chain and the method both give \`undefined\`.
+      if (ts.isCallExpression(x)) {
+        const t = this.typeOf(x);
+        const m = ts.isPropertyAccessExpression(x.expression) ? x.expression.name.text : "";
+        return m === "find" ? t : this.checker.getNonNullableType(t);
+      }
+      return this.checker.getNonNullableType(this.typeOf(x));
+    };
+    const saved = { subst: new Map(this.chainSubst), types: new Map(this.chainTypes) };
+    this.chainSubst.set(recv, `${o}.TSV_value`);
+    this.chainTypes.set(recv, this.checker.getNonNullableType(recvType));
+    for (const x of between) if (x !== recv) this.chainTypes.set(x, this.checker.getNonNullableType(this.typeOf(x)));
+    const own = ownType(e);
+    this.chainTypes.set(e, own);
+    this.chainOk.add(k);
+    this.chainEnds.add(e);
+    let rest: string;
+    try {
+      rest = this.expr(e, c);
+    } finally {
+      this.chainSubst = saved.subst;
+      this.chainTypes = saved.types;
+      this.chainOk.delete(k);
+      this.chainEnds.delete(e);
+    }
+    const value = this.isOptional(own)
+      ? rest
+      : `TSV_Option<${this.dafnyTypeOf(own, e)}>.TSV_Some(${rest})`; // typed: Dafny would infer a string or array as a seq
+    return `(var ${o} := ${option}; if ${o}.TSV_Some? then ${value} else TSV_None)`;
   }
 
   // ---- `T | undefined` ------------------------------------------------------
@@ -1979,6 +2053,9 @@ export class Translator {
 
   private exprInner(e: ts.Expression, c: Ctx): string {
     const inner: Ctx = { ...c, allowMethodCall: false };
+    const sub = this.chainSubst.get(e);
+    if (sub !== undefined) return sub;
+    if (ts.isOptionalChain(e) && !this.chainEnds.has(e) && !this.chainTypes.has(e)) return this.optionalChain(e, c);
     if (ts.isParenthesizedExpression(e)) return `(${this.expr(e.expression, c)})`;
     if (ts.isNumericLiteral(e)) {
       const v = Number(e.text);
@@ -2004,7 +2081,7 @@ export class Translator {
       return `(if ${this.boolExpr(e.condition, inner)} then ${yes} else ${no})`;
     }
     if (ts.isPropertyAccessExpression(e)) {
-      if (e.questionDotToken) throw new Unsupported(e, "`?.` is not supported: check for `undefined` first");
+      if (e.questionDotToken && !this.chainOk.has(e)) throw new Unsupported(e, "`?.` is not supported here: check for `undefined` first");
       if (e.name.text === "length" && (this.checker.isArrayType(this.typeOf(e.expression)) || this.isStringish(this.typeOf(e.expression)))) {
         return `|${this.expr(e.expression, inner)}|`;
       }
@@ -2576,7 +2653,7 @@ export class Translator {
 
   /** The string methods whose JS meaning the prelude models exactly, for the arguments it allows. */
   private stringMethod(e: ts.CallExpression, callee: ts.PropertyAccessExpression, c: Ctx): string {
-    if (callee.questionDotToken || e.questionDotToken) throw new Unsupported(e, "`?.` is not supported: check for `undefined` first");
+    if ((callee.questionDotToken && !this.chainOk.has(callee)) || e.questionDotToken) throw new Unsupported(e, "`?.` is not supported here: check for `undefined` first");
     const s = this.expr(callee.expression, c);
     const args = e.arguments;
     const name = callee.name.text;
@@ -2670,7 +2747,7 @@ export class Translator {
       return this.stringMethod(e, callee, inner);
     }
     if (ts.isPropertyAccessExpression(callee) && this.checker.isArrayType(this.typeOf(callee.expression))) {
-      if (callee.questionDotToken || e.questionDotToken) throw new Unsupported(e, "`?.` is not supported: check for `undefined` first");
+      if ((callee.questionDotToken && !this.chainOk.has(callee)) || e.questionDotToken) throw new Unsupported(e, "`?.` is not supported here: check for `undefined` first");
       const xs = this.expr(callee.expression, inner);
       if (callee.name.text === "slice" && e.arguments.length >= 1 && e.arguments.length <= 2) {
         const end = e.arguments[1] ? this.intExpr(e.arguments[1], inner) : `|${xs}|`;
