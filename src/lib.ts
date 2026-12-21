@@ -152,6 +152,13 @@ export interface IntRange<Lo extends number, Hi extends number> extends Checker<
   from(x: unknown): Int<Lo, Hi> | undefined;
   /** Type guard: is `x` an integer in Lo..Hi? */
   is(x: unknown): x is Int<Lo, Hi>;
+  /**
+   * Decimal text as an `Int<Lo, Hi>`, or `undefined`: an optional `-`, then
+   * ASCII digits, nothing else. Unlike `Number(s)`, `""` and `" "` aren't 0,
+   * and `" 12 "`, `"+1"`, `"1e2"`, `"0x10"`, `"1_000"` and `"12.0"` are
+   * rejected. Never throws.
+   */
+  parse(s: string): Int<Lo, Hi> | undefined;
 }
 
 /**
@@ -160,7 +167,13 @@ export interface IntRange<Lo extends number, Hi extends number> extends Checker<
  */
 export function intRange<Lo extends number, Hi extends number>(lo: Lo, hi: Hi): IntRange<Lo, Hi> {
   const is = (x: unknown): x is Int<Lo, Hi> => typeof x === "number" && Number.isInteger(x) && lo <= x && x <= hi;
-  return { lo, hi, is, ...checker((x) => (is(x) ? x : FAIL)) };
+  const parse = (s: string): Int<Lo, Hi> | undefined => {
+    if (typeof s !== "string" || !/^-?[0-9]+$/.test(s)) return undefined;
+    const n = Number(s) + 0; // + 0 turns "-0" into 0
+    // Past 2^53 − 1 the conversion rounds, to 2^53 or more: never a safe integer.
+    return Number.isSafeInteger(n) && is(n) ? n : undefined;
+  };
+  return { lo, hi, is, parse, ...checker((x) => (is(x) ? x : FAIL)) };
 }
 
 /** Any integer JS `number` represents exactly: ±(2^53 − 1). */
@@ -228,4 +241,18 @@ export function lastIndexOf(s: string | readonly unknown[], t: unknown): Nat | u
 export function findIndex<T>(xs: readonly T[], p: (x: T, i: number) => boolean): Nat | undefined {
   const i = xs.findIndex(p);
   return i < 0 ? undefined : (i as Nat);
+}
+
+/**
+ * Whether cutting `s` at code unit `k` keeps every character whole: false only
+ * between the two halves of a surrogate pair (an emoji or other character past
+ * U+FFFF, which UTF-16 stores as two code units). In verified files, `slice`
+ * and `s[i]` must be proved not to cut there; check this first where the
+ * prover can't see it. Like Rust's `str::is_char_boundary`.
+ */
+export function isCharBoundary(s: string, k: number): boolean {
+  if (!(0 < k && k < s.length)) return true;
+  const before = s.charCodeAt(k - 1);
+  const at = s.charCodeAt(k);
+  return !(before >= 0xd800 && before <= 0xdbff && at >= 0xdc00 && at <= 0xdfff);
 }

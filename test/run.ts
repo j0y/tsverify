@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ESLint } from "eslint";
-import { arrayOf, Bool, findIndex, indexOf, type Int, lastIndexOf, literal, type Nat, Nat as NatRange, optional, record, type SafeInt, Str, union } from "tsverify";
+import { arrayOf, Bool, findIndex, indexOf, type Int, isCharBoundary, lastIndexOf, literal, type Nat, Nat as NatRange, optional, record, type SafeInt, SafeInt as SafeIntRange, Str, union } from "tsverify";
 import tsverifyEslint from "tsverify/eslint";
 import { isVerifiedPath, projectVerifiedFiles, proveFiles } from "../src/check.ts";
 import { runPrelude, verifyFile, verifyPrelude } from "../src/verify.ts";
@@ -30,7 +30,7 @@ import {
 } from "../examples/ok.verified.ts";
 import { afterLast, allSmall, anyFree, bySku, cheapest, firstExpensive, firstIfAllNatural, firstMissingOrBig, restock, secondTurn, present, hasDuplicate, isReserved, itemCount, type Line, ordered, prices, shifted, skus, subtotals } from "../examples/callbacks.verified.ts";
 import { add as addTodo, completeAll, evens, histogram, open as openTodos, removeAt, type Todo } from "../examples/arrays.verified.ts";
-import { baseName, beforeSpace, command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, secondField, setting, spaces } from "../examples/strings.verified.ts";
+import { baseName, beforeSpace, brackets, command, firstWord, greet, initial, isCommand, label, noSpaces, parseNat, repeat, secondField, setting, spaces, truncate } from "../examples/strings.verified.ts";
 import { totalOf } from "../examples/caller.ts";
 import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, type Move, nudge, reduce, replayRight, setTo, START, stepRight, weight } from "../examples/unions.verified.ts";
 import { addOne, type Cart, Cart as CartChecker, cartTotal, discount, EMPTY_CART, type Item, makeItem, type Qty, withCoupon } from "../examples/records.verified.ts";
@@ -111,6 +111,7 @@ test("the prelude computes what JS computes", () => {
     const from = rand(s.length + 1);
     add(opt(`TSV_IndexOfOpt(${units(s)}, ${units(t)}, ${from})`), indexOf(s, t, from) ?? -1);
     add(opt(`TSV_LastIndexOfOpt(${units(s)}, ${units(t)})`), lastIndexOf(s, t) ?? -1);
+    for (let k = 0; k <= s.length; k++) add(`!TSV_SplitsPair(${units(s)}, ${k})`, isCharBoundary(s, k));
     add(`TSV_StartsWith(${units(s)}, ${units(t)})`, s.startsWith(t));
     add(`TSV_EndsWith(${units(s)}, ${units(t)})`, s.endsWith(t));
     add(`TSV_Concat(${units(s)}, ${units(t)})`, units(s + t));
@@ -385,7 +386,11 @@ test("verified string code runs as plain TypeScript", () => {
   assert.equal(greet("Ann"), "Hello, Ann!");
   assert.equal(greet("x".repeat(101)), undefined);
   assert.deepEqual([firstWord("one two"), firstWord("solo"), firstWord(" lead")], ["one", "solo", ""]);
-  assert.deepEqual([initial("\u{1F600}x"), initial("")], ["\ud83d", undefined]); // a code unit, as JS indexes
+  assert.deepEqual([initial("\u{1F600}x"), initial("ab"), initial("")], ["\u{1F600}", "a", undefined]); // a whole character
+  assert.deepEqual([truncate("ab\u{1F600}c", 3 as Nat), truncate("ab\u{1F600}c", 4 as Nat), truncate("abc", 9 as Nat)], ["ab", "ab\u{1F600}", "abc"]);
+  assert.deepEqual([brackets("(a(b)"), brackets("\u{1F600}())")], [1, 0]);
+  const pair = "a\u{1F600}b";
+  assert.deepEqual([0, 1, 2, 3, 4, -1, 9].map((k) => isCharBoundary(pair, k)), [true, true, false, true, true, true, true]);
   assert.deepEqual([isCommand("/go"), isCommand("/go "), isCommand("go")], [true, false, false]);
   assert.deepEqual(["/start", "/quit", "/other", "hi"].map(command), [1, 2, 3, 0]);
   assert.equal(repeat("ab", 3 as Int<0, 100>), "ababab");
@@ -496,4 +501,18 @@ test("from and is never throw", () => {
   assert.equal(PercentRange.from(0), 0);
   assert.equal(PercentRange.from(100), 100);
   assert.equal(PercentRange.is(-0), true);
+});
+
+test("parse reads decimal digits only, never throws", () => {
+  assert.deepEqual(["0", "7", "007", "100", "-0"].map((x) => PercentRange.parse(x)), [0, 7, 7, 100, 0]);
+  assert.ok(Object.is(PercentRange.parse("-0"), 0), "-0 parses as 0");
+  // Each of these is a number to `Number(s)`, or close to one.
+  const bad = ["", " ", " 12", "12 ", "+1", "1e2", "0x10", "0b1", "1_0", "12.0", ".5", "-", "--1", "101", "-1", "\u0661", "１２", "Infinity", "NaN"];
+  for (const x of bad) assert.equal(PercentRange.parse(x), undefined, JSON.stringify(x));
+  for (const x of [null, undefined, 12, {}, ["1"]]) assert.equal(PercentRange.parse(x as never), undefined);
+  assert.equal(SafeIntRange.parse("9007199254740991"), 9007199254740991);
+  assert.equal(SafeIntRange.parse("-9007199254740991"), -9007199254740991);
+  for (const x of ["9007199254740992", "9007199254740993", "-9007199254740992", "9".repeat(400)]) {
+    assert.equal(SafeIntRange.parse(x), undefined, x);
+  }
 });

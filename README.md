@@ -15,6 +15,12 @@ as written.
 by-zero division, no string longer than every engine allows, no reachable
 `throw`, no infinite loop, and every `ensures` holds.
 
+Not covered: memory and time. Lengths are proved under the engine limits
+(2^28 code units for a string, 2^32 − 1 elements for an array), but a
+process or browser tab runs out of memory far below those, and a loop is
+proved to end, not to end quickly. Bound sizes that come from outside, with
+the input's types or a check, where that matters.
+
 Like SPARK, tsverify proves the verified code, not the code around it.
 Calls between verified functions, in one file or across verified files,
 are proved to meet the contract. Calls from unverified code are the caller's responsibility, and
@@ -99,11 +105,15 @@ export function best(xs: readonly Percent[]): Percent | undefined {   // exporte
 import { avg, PASSING, Percent } from "./grades.verified.ts";
 
 export function averageWith(input: string): Percent | "invalid" {
-  const p = Percent.from(Number(input));   // Percent | undefined, never throws
+  const p = Percent.parse(input);          // Percent | undefined, never throws
   if (p === undefined) return "invalid";   // tsc makes you handle it
   return avg(p, PASSING);
 }
 ```
+
+`Percent.parse(s)` reads an optional `-` and ASCII digits, nothing else.
+Don't use `Number(s)` for text: `Number("")` and `Number(" ")` are 0, and
+`" 12 "`, `"1e2"` and `"0x10"` are numbers to it too.
 
 `avg(1.5, 50)` or `avg(n, 50)` with a plain `number` fails `tsc`.
 `avg(150 as Percent, …)` compiles: that is unverified code breaking the
@@ -147,7 +157,9 @@ which is what verified code assumes.
 A checker's type is inferred from it, and `tsc` checks that against the type
 it is used as: a checker that misses a field, or has a field of the wrong
 range, doesn't compile where an `Item` is expected. Checkers don't parse
-strings: `JSON.parse` (which throws on bad input) stays in unverified code.
+JSON: `JSON.parse` (which throws on bad input) stays in unverified code. An
+Int checker parses decimal text, `Qty.parse(field.value)`, for form fields
+and URL parameters.
 `optional(c).from(x)` can't tell a valid `undefined` from a failure; use it
 for fields.
 
@@ -155,6 +167,8 @@ for fields.
 - array and string indexes are in range, including `xs[i] = v` (JS would
   grow the array and leave holes) and `slice` (JS clamps, and counts negative
   indexes from the end)
+- strings are never cut in half a character: `slice` and `s[i]` keep the two
+  code units of an emoji (a surrogate pair) together
 - arrays never get longer than 2^32 − 1 elements, past which JS throws
 - string `+` never makes a string longer than 268,435,440 UTF-16 code units,
   the smallest engine limit (V8 on 32-bit; Hermes allows 2^28, V8 on 64-bit
@@ -350,11 +364,31 @@ meaning:
 
 | | |
 |---|---|
-| `s.length`, `s[i]`, `s.charCodeAt(i)` | `i` proved in range (JS would give `undefined` / `NaN`) |
+| `s.length`, `s.charCodeAt(i)` | `i` proved in range (JS would give `NaN`) |
+| `s[i]` | `i` proved in range (JS would give `undefined`), and whole: not half of an emoji, unless only compared (`===`, `!==`, `switch`) |
 | `a + b`, `s += t`, `` `${x}` `` | proved under the length limit; template pieces are strings, Ints (decimal, as JS prints them) and booleans |
-| `s.slice(start, end?)` | proved `0 <= start <= end <= length` (JS clamps, and counts negative indexes from the end) |
+| `s.slice(start, end?)` | proved `0 <= start <= end <= length` (JS clamps, and counts negative indexes from the end), and not cutting a character in half |
 | `s.includes(t)`, `s.startsWith(t)`, `s.endsWith(t)`, `===` | |
 | `indexOf(s, t, from?)`, `lastIndexOf(s, t)` from `"tsverify"` | return `Nat \| undefined`, never -1; `from` proved `0 <= from <= length` |
+| `isCharBoundary(s, k)` from `"tsverify"` | whether a cut at `k` keeps every character whole |
+
+An emoji, and any other character past U+FFFF, is two code units (a
+surrogate pair). Cutting between them leaves half a character on each side,
+which shows as garbage, so verified code never does: `slice` and `s[i]` are
+proved to cut at a character boundary. Cuts next to a found ASCII character
+(`indexOf(s, "=")`), at 0 and at the length prove without help; elsewhere
+check `isCharBoundary`, as Rust's `str::is_char_boundary`:
+
+```ts
+export function truncate(s: string, n: Nat): string {
+  if (n >= s.length) return s;
+  return isCharBoundary(s, n) ? s.slice(0, n) : s.slice(0, n - 1);
+}
+```
+
+Strings that arrive with half a character already in them pass through as
+they are. Grapheme clusters (a letter and its accent, a family emoji) are
+not kept together: their rules change with each Unicode version and engine.
 
 The methods `s.indexOf`, `s.lastIndexOf` and `s.search` return -1 when
 nothing matches, and `slice(-1)` reads that as "from the end", so verified

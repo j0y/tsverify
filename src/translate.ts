@@ -203,7 +203,18 @@ type JsString = s: seq<TSV_Unit> | |s| <= TSV_MAX_STRING
 function TSV_Concat(a: JsString, b: JsString): JsString
   requires |a| + |b| <= TSV_MAX_STRING # string \`+\` may make a string longer than ${MAX_STRING} code units (the smallest engine limit), which throws
 { a + b }
+// UTF-16 stores a character past U+FFFF as two code units, a high surrogate
+// (D800–DBFF) then a low one (DC00–DFFF). Cutting at k between them leaves
+// half a character on each side, which renders as garbage.
+predicate TSV_SplitsPair(s: JsString, k: int) {
+  0 < k < |s| && 0xD800 <= s[k - 1] <= 0xDBFF && 0xDC00 <= s[k] <= 0xDFFF
+}
 function TSV_At(s: JsString, i: int): JsString
+  requires 0 <= i < |s| # string index may be out of range (JS gives \`undefined\`)
+  requires !TSV_SplitsPair(s, i) && !TSV_SplitsPair(s, i + 1) # \`s[i]\` may be half a character: an emoji or other character past U+FFFF is two code units (a surrogate pair); check \`isCharBoundary(s, i)\` and \`isCharBoundary(s, i + 1)\` from "tsverify", or compare \`s[i]\` with \`===\`
+{ s[i..i + 1] }
+// \`s[i] === t\`: comparing half a character makes no new string, so any index in range will do.
+function TSV_UnitAt(s: JsString, i: int): JsString
   requires 0 <= i < |s| # string index may be out of range (JS gives \`undefined\`)
 { s[i..i + 1] }
 function TSV_CodeAt(s: JsString, i: int): TSV_Unit
@@ -211,6 +222,7 @@ function TSV_CodeAt(s: JsString, i: int): TSV_Unit
 { s[i] }
 function TSV_Slice(s: JsString, i: int, j: int): JsString
   requires 0 <= i <= j <= |s| # slice(start, end) needs 0 <= start <= end <= length (JS clamps, and counts negative indexes from the end)
+  requires !TSV_SplitsPair(s, i) && !TSV_SplitsPair(s, j) # slice may cut a character in half: an emoji or other character past U+FFFF is two code units (a surrogate pair); check \`isCharBoundary(s, k)\` from "tsverify" for start and end
 { s[i..j] }
 predicate TSV_StartsWith(s: JsString, t: JsString) { |t| <= |s| && s[..|t|] == t }
 predicate TSV_EndsWith(s: JsString, t: JsString) { |t| <= |s| && s[|s| - |t|..] == t }
@@ -1833,7 +1845,16 @@ export class Translator {
     }
     if (ts.isElementAccessExpression(e)) {
       if (this.isStringish(this.typeOf(e.expression))) {
-        return `TSV_At(${this.expr(e.expression, inner)}, ${this.intExpr(e.argumentExpression, inner)})`;
+        let outer: ts.Node = e;
+        while (ts.isParenthesizedExpression(outer.parent)) outer = outer.parent;
+        const p = outer.parent;
+        const K = ts.SyntaxKind;
+        // Compared (\`===\`, \`!==\`, \`switch\`): half a character is harmless, as no new string is made.
+        const compared =
+          (ts.isBinaryExpression(p) && (p.operatorToken.kind === K.EqualsEqualsEqualsToken || p.operatorToken.kind === K.ExclamationEqualsEqualsToken)) ||
+          (ts.isSwitchStatement(p) && p.expression === outer);
+        const f = compared ? "TSV_UnitAt" : "TSV_At";
+        return `${f}(${this.expr(e.expression, inner)}, ${this.intExpr(e.argumentExpression, inner)})`;
       }
       if (!this.checker.isArrayType(this.typeOf(e.expression))) {
         throw new Unsupported(e, "indexing is only supported on arrays");
@@ -2392,6 +2413,11 @@ export class Translator {
       return `(${this.boolExpr(a, inner)} ==> ${this.boolExpr(b, inner)})`;
     }
     if (lib === "indexOf" || lib === "lastIndexOf") return this.libSearch(e, lib, inner);
+    if (lib === "isCharBoundary") {
+      const [str, k] = e.arguments;
+      if (!str || !k || e.arguments.length !== 2) throw new Unsupported(e, "`isCharBoundary` takes a string and a position, `isCharBoundary(s, k)`");
+      return `!TSV_SplitsPair(${this.stringExpr(str, inner)}, ${this.intExpr(k, inner)})`;
+    }
     if (lib === "findIndex") {
       const [arr, ...rest] = e.arguments;
       if (!arr || !this.checker.isArrayType(this.typeOf(arr))) throw new Unsupported(e, "`findIndex` takes an array and a callback, `findIndex(xs, (x) => ...)`");

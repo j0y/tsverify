@@ -1,6 +1,6 @@
 // Deliberate bugs. Each one is marked with an `expect:` comment holding part of
 // the error the verifier must report on that line; no other line may get one.
-import { type Int, type Nat, type SafeInt, ensures, findIndex, indexOf, invariant, requires } from "tsverify";
+import { type Int, type Nat, type SafeInt, ensures, findIndex, indexOf, invariant, isCharBoundary, requires } from "tsverify";
 import { addOne, type Item } from "./records.verified.ts";
 
 export type Percent = Int<0, 100>;
@@ -98,8 +98,8 @@ export function nextId(item: Item): Nat {
   return more.id; // expect: postcondition
 }
 
-export function third(s: string): string {
-  return s[2]; // expect: string index may be out of range
+export function thirdIsA(s: string): boolean {
+  return s[2] === "a"; // expect: string index may be out of range
 }
 
 export function code(s: string): Nat {
@@ -108,6 +108,7 @@ export function code(s: string): Nat {
 }
 
 export function tail(s: string, from: Nat): string {
+  if (!isCharBoundary(s, from)) return s;
   return s.slice(from); // expect: slice(start, end) needs 0 <= start <= end <= length
 }
 
@@ -156,7 +157,9 @@ export function nextComma(s: string, from: Nat): Nat | undefined {
 
 export function afterSpace(s: string): string {
   const i = indexOf(s, " ");
-  return s.slice(i === undefined ? 0 : i + 2); // expect: slice(start, end) needs 0 <= start <= end <= length
+  const k = i === undefined ? 0 : i + 2;
+  if (!isCharBoundary(s, k)) return s;
+  return s.slice(k); // expect: slice(start, end) needs 0 <= start <= end <= length
 }
 
 export function nextZero(xs: readonly Nat[], from: Nat): Nat | undefined {
@@ -193,4 +196,18 @@ export function startHigh(n: Int<0, 100>): Nat {
     invariant(0 <= k && k <= 10); // expect: loop invariant may not hold when the loop starts
   }
   return k as Nat;
+}
+
+export function firstUnit(s: string): string {
+  return s.length === 0 ? s : s.slice(0, 1); // expect: slice may cut a character in half
+}
+
+export function at(s: string, i: Nat): string {
+  return i < s.length ? s[i] : ""; // expect: `s[i]` may be half a character
+}
+
+/** Half a character can be built on purpose: a lone surrogate. */
+export function lone(): string {
+  const s = "\u{1F600}";
+  return s.slice(1); // expect: slice may cut a character in half
 }

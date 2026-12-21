@@ -1,7 +1,7 @@
 // Strings: UTF-16 code units, as JS counts them. Indexes are proved in range,
 // `+` is proved not to pass the smallest engine's string length limit, and
 // only operations whose JS meaning is modelled exactly are allowed.
-import { type Int, type Nat, ensures, forall, implies, indexOf, invariant, lastIndexOf } from "tsverify";
+import { type Int, type Nat, ensures, forall, implies, indexOf, invariant, isCharBoundary, lastIndexOf } from "tsverify";
 
 export type Digit = Int<0, 9>;
 
@@ -40,9 +40,10 @@ export function firstWord(s: string): string {
   return s;
 }
 
+/** The first character, whole: an emoji is two code units, and `s[0]` would be half of it. */
 export function initial(s: string): string | undefined {
   if (s.length === 0) return undefined;
-  return s[0];
+  return isCharBoundary(s, 1) ? s.slice(0, 1) : s.slice(0, 2);
 }
 
 export function isCommand(s: string): boolean {
@@ -126,4 +127,29 @@ export function beforeSpace(s: string): string {
   const i = indexOf(s, " ");
   if (i === undefined) return s;
   return s.slice(0, i);
+}
+
+/** At most `n` code units, never cutting a character in half. */
+export function truncate(s: string, n: Nat): string {
+  ensures((r: string) => r.length <= n);
+  if (n >= s.length) return s;
+  return isCharBoundary(s, n) ? s.slice(0, n) : s.slice(0, n - 1);
+}
+
+/** `s[i]` compared, or in a `switch`, may be half a character: nothing new is made from it. */
+export function brackets(s: string): Nat {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    invariant(0 <= i && i <= s.length);
+    invariant(0 <= depth && depth <= i);
+    switch (s[i]) {
+      case "(":
+        depth++;
+        break;
+      case ")":
+        if (depth > 0) depth--;
+        break;
+    }
+  }
+  return depth as Nat;
 }
