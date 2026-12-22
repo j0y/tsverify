@@ -269,7 +269,8 @@ export function total(xs: readonly Points[]): Total | undefined {
 - It is a definition, not a check: a wrong one proves the wrong thing, so
   read it as carefully as an `ensures`.
 - JS never runs it. Verified code may only call it in contracts; unverified
-  code must not call it either, as its result has no meaning there.
+  code must not call it either, as it gets `undefined` there; the
+  [lint rules](#optional-lint-rules) report such calls.
 - When the solver needs a fact by induction, prove it with a loop in a
   function of its own and call that: `pushAdds` in
   `examples/specs.verified.ts`, which splits a bill with no cent lost.
@@ -531,6 +532,7 @@ not part of the guarantee.
 | `@typescript-eslint/no-non-null-assertion` | `Percent.from(x)!` |
 | `@typescript-eslint/ban-ts-comment` (all `@ts-` directives) | `@ts-ignore` hiding a type error |
 | `@typescript-eslint/no-unnecessary-type-parameters` | `load<Percent>()`, a cast in disguise |
+| `@typescript-eslint/no-deprecated` | `sum(xs, n)`, a call to an exported spec function, which gives `undefined` typed as a number. `spec` marks these calls `@deprecated`, so an editor may strike them out in contracts too. The rule reports other deprecated APIs as well |
 | `no-restricted-syntax` on computed member access and array destructuring | `xs[i]` and `const [a] = xs` reading `undefined` typed as `Percent`. This rule is syntax-only, so it also flags safe tuple destructuring such as `for (const [i, x] of xs.entries())` |
 
 Not caught: user type guards (`x is Percent`), overload and `declare`
@@ -577,10 +579,11 @@ npx oxlint --type-aware
     "typescript/no-unsafe-member-access": "error",
     "typescript/no-non-null-assertion": "error",
     "typescript/ban-ts-comment": ["error", { "ts-ignore": true, "ts-expect-error": true, "ts-nocheck": true }],
-    "typescript/no-unnecessary-type-parameters": "error"
+    "typescript/no-unnecessary-type-parameters": "error",
+    "typescript/no-deprecated": "error"
   },
   "overrides": [
-    { "files": ["**/*.verified.ts"], "rules": { "typescript/no-unsafe-type-assertion": "off" } }
+    { "files": ["**/*.verified.ts"], "rules": { "typescript/no-unsafe-type-assertion": "off", "typescript/no-deprecated": "off" } }
   ]
 }
 ```
@@ -609,7 +612,7 @@ mise install && mise run install
 mise run build                              # src/ → dist/ (tests import "tsverify" from dist/)
 mise run verify examples/ok.verified.ts     # proves it
 mise run verify examples/bad.verified.ts    # 11 deliberate bugs, reported at the TS line
-npx eslint examples/                        # the optional rules (caller-bad.ts: 13 errors)
+npx eslint examples/                        # the optional rules (caller-bad.ts: 14 errors)
 mise run test                               # tsc + golden tests (prover and ESLint)
 node src/cli.ts --emit file.verified.ts     # also print the path of the generated .dfy
 ```

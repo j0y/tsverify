@@ -217,13 +217,19 @@ export function exists(_p: (...xs: number[]) => boolean): boolean {
   return true;
 }
 
+/** What `spec` returns. The `@deprecated` tag is for unverified code, where the `no-deprecated` lint rule reports calls. */
+export interface SpecFunction<A extends unknown[], R> {
+  /** @deprecated Only for contracts: JS never computes a spec function, so this gives `undefined`. */
+  (...args: A): R;
+}
+
 /**
  * Specification only: a function for contracts, which may call itself.
  * `const sum = spec((xs: readonly Nat[], n: number): number => n <= 0 ? 0 : ...)`
  * `number` is any integer. The verifier proves it terminates and rejects calls
  * outside contracts; JS never runs `_f`, so what it returns has no meaning.
  */
-export function spec<A extends unknown[], R extends number | boolean>(_f: (...args: A) => R): (...args: A) => R {
+export function spec<A extends unknown[], R extends number | boolean>(_f: (...args: A) => R): SpecFunction<A, R> {
   return () => undefined as never;
 }
 

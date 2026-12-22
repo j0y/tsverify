@@ -1,7 +1,7 @@
 // Optional lint rules for code that is not proved (every file except
 // `*.verified.ts`). All are standard ESLint / typescript-eslint rules. They
 // close the most common ways unverified code could break a verified file's
-// contract (casts to Int types, `any`, `!`, unchecked indexing), but they are
+// contract (casts to Int types, `any`, `!`, unchecked indexing, calls to spec functions), but they are
 // best-effort hygiene: TypeScript is unsound, and tsverify makes no claim about
 // unverified code. The guarantee is only for `*.verified.ts` files, given
 // inputs that match their parameter types and `requires`.
@@ -43,6 +43,8 @@ export const rules = {
   ],
   // `function load<T>(): T` is a cast in disguise: `load<Percent>()`.
   "@typescript-eslint/no-unnecessary-type-parameters": "error",
+  // Calls to an exported spec function, which returns `undefined` in JS: `spec` marks them deprecated.
+  "@typescript-eslint/no-deprecated": "error",
   // Unchecked reads: `xs[i]`, `xs[0]`, `const [a] = xs`. String-literal keys (`o["k"]`) are allowed.
   "no-restricted-syntax": [
     "error",
