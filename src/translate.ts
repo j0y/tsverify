@@ -2162,7 +2162,11 @@ export class Translator {
     if (e.kind === ts.SyntaxKind.FalseKeyword) return "false";
     if (ts.isIdentifier(e)) return this.identifier(e, c);
     if (ts.isPrefixUnaryExpression(e)) {
-      if (e.operator === ts.SyntaxKind.MinusToken) return `(-${this.intExpr(e.operand, inner)})`;
+      if (e.operator === ts.SyntaxKind.MinusToken) {
+        const x = this.intExpr(e.operand, inner);
+        // As for `+` in contracts: `-xs[0]` would have to be in the element type's range.
+        return ts.isNumericLiteral(e.operand) ? `(-${x})` : `(-(${x} as int))`;
+      }
       if (e.operator === ts.SyntaxKind.ExclamationToken) return `!${this.boolExpr(e.operand, inner)}`;
       throw new Unsupported(e, "`++`/`--` are only allowed as statements");
     }
@@ -2675,7 +2679,8 @@ export class Translator {
       const l = this.intExpr(e.left, c);
       const r = this.intExpr(e.right, c);
       // Specs are exact math (like SPARK's overflow-eliminated mode for assertions).
-      if (c.spec) return `(${l} ${a[1]} ${r})`;
+      // Dafny gives `xs[0] + 1` the element type of `xs`, and then wants the sum in its range.
+      if (c.spec) return `((${l} as int) ${a[1]} ${r})`;
       if (op === K.AsteriskToken) return this.mul(e.left, l, e.right, r);
       return `${a[0]}(${l}, ${r})`;
     }

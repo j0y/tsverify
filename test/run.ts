@@ -29,7 +29,7 @@ import {
   withTax,
 } from "../examples/ok.verified.ts";
 import { afterLast, allSmall, anyFree, byPrice, byQtyThenPriceDesc, bySku, descending, cheapest, firstExpensive, firstIfAllNatural, firstMissingOrBig, restock, secondTurn, present, hasDuplicate, isReserved, itemCount, type Line, ordered, prices, shifted, skus, subtotals } from "../examples/callbacks.verified.ts";
-import { add as addTodo, completeAll, doneCount, evens, firstOpenTitles, hasTitle, histogram, open as openTodos, removeAt, type Todo } from "../examples/arrays.verified.ts";
+import { add as addTodo, completeAll, doneCount, evens, firstOpenTitles, halves, hasTitle, histogram, negatedFirst, open as openTodos, removeAt, type Todo } from "../examples/arrays.verified.ts";
 import { baseName, beforeSpace, brackets, column, command, csv, firstWord, greet, initial, isCommand, isoDate, label, noSpaces, parseNat, repeat, secondField, setting, spaces, tagLine, truncate } from "../examples/strings.verified.ts";
 import { totalOf } from "../examples/caller.ts";
 import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, metres, type Move, nextSlot, nudge, otherUnit, rotate, turnOf, rateLabel, reduce, replayRight, setTo, START, stepRight, toggled, Unit, unitOf, weight } from "../examples/unions.verified.ts";
@@ -371,6 +371,8 @@ test("verified array building runs as plain TypeScript", () => {
   assert.deepEqual([hasTitle(list, "b"), hasTitle(list, "z")], [true, false]);
   assert.equal(doneCount(list), 1);
   assert.deepEqual([firstOpenTitles(list, 1 as Int<0, 100>), firstOpenTitles(list, 5 as Int<0, 100>)], [["b"], ["b", "c"]]);
+  assert.deepEqual([halves(7 as Int<0, 100>), halves(100 as Int<0, 100>)], [[3, 4], [50, 50]]);
+  assert.deepEqual([negatedFirst([4, 2] as unknown as Int<1, 9>[]), negatedFirst([])], [-4, undefined]);
 });
 
 test("verified callbacks run as plain TypeScript", () => {

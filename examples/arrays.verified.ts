@@ -109,3 +109,17 @@ export function firstOpenTitles(todos: readonly Todo[], max: Int<0, 100>): reado
   }
   return copy;
 }
+
+/** Contracts are exact math: `r[0] + r[1]` may leave the element type's range. */
+export function halves(total: Int<0, 100>): readonly Int<0, 50>[] {
+  ensures((r: readonly Int<0, 50>[]) => r.length === 2 && r[0] + r[1] === total);
+  ensures((r: readonly Int<0, 50>[]) => r.length === 2 && r[0] - total === -r[1] && r[0] * 2 <= total);
+  const half = Math.floor(total / 2) as Int<0, 50>;
+  return [half, (total - half) as Int<0, 50>];
+}
+
+/** The same outside contracts: `-xs[0]` isn't an element of `xs`. */
+export function negatedFirst(xs: readonly Int<1, 9>[]): Int<-9, -1> | undefined {
+  if (xs.length === 0) return undefined;
+  return -xs[0] as Int<-9, -1>;
+}
