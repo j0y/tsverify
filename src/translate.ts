@@ -507,6 +507,16 @@ interface FnInfo {
   exported: boolean;
 }
 
+/** `const f = spec((x: T, ...): R => ...)`: exists only in contracts, so it may be recursive. */
+interface SpecInfo {
+  decl: ts.VariableDeclaration;
+  arrow: ts.ArrowFunction;
+  tsName: string;
+  name: string;
+  module: string;
+  returnType: ts.Type;
+}
+
 /** A named readonly record type: `type R = { readonly a: A; ... }` or an interface. */
 interface RecordInfo {
   module: string;
@@ -552,6 +562,8 @@ interface Ctx {
   rename: Map<string, string>;
   allowMethodCall: boolean;
   fn: FnInfo;
+  /** Inside a spec function, whose body JS never runs. */
+  neverRuns?: boolean;
   /** Inside a callback (a Dafny lambda), where only functions can be called. */
   inCallback?: boolean;
 }
@@ -588,6 +600,7 @@ export class Translator {
   /** TS type name in the current file (declared or imported) → Dafny type. */
   private aliases = new Map<string, string>();
   private fns = new Map<ts.Declaration, FnInfo>();
+  private specs = new Map<ts.Declaration, SpecInfo>();
   /** Local name → name exported by the tsverify library, in the current file. */
   private libImports = new Map<string, string>();
   private tempCounter = 0;
@@ -686,7 +699,7 @@ export class Translator {
         if (ts.isTypeAliasDeclaration(st)) return chunks.push(this.typeAlias(st));
         if (ts.isInterfaceDeclaration(st)) return chunks.push(this.recordDecl(st, st.members));
         if (ts.isFunctionDeclaration(st)) return this.collectFunction(st);
-        if (ts.isVariableStatement(st)) return;
+        if (ts.isVariableStatement(st)) return this.collectSpecs(st);
         if (ts.isExportDeclaration(st)) {
           if (st.exportClause && ts.isNamedExports(st.exportClause)) {
             for (const el of st.exportClause.elements) this.exportedNames.add((el.propertyName ?? el.name).text);
@@ -708,7 +721,8 @@ export class Translator {
     for (const st of this.sf.statements) {
       this.guard(() => {
         if (!ts.isVariableStatement(st)) return;
-        const c = this.topConst(st);
+        const spec = st.declarationList.declarations.map((d) => this.specs.get(d)).find((x) => x);
+        const c = spec ? this.specDecl(spec) : this.isSpecStatement(st) ? "" : this.topConst(st);
         if (c) consts++;
         chunks.push(c);
       });
@@ -1166,6 +1180,123 @@ export class Translator {
     });
   }
 
+  private isSpecStatement(st: ts.VariableStatement): boolean {
+    return st.declarationList.declarations.some((d) => !!d.initializer && this.libCall(d.initializer) === "spec");
+  }
+
+  /** Registers `const f = spec((x: T, ...): R => ...)`, before any contract that uses it. */
+  private collectSpecs(st: ts.VariableStatement): void {
+    if (!this.isSpecStatement(st)) return;
+    const [d] = st.declarationList.declarations;
+    if (!(st.declarationList.flags & ts.NodeFlags.Const) || st.declarationList.declarations.length !== 1 || !d || !ts.isIdentifier(d.name) || d.type) {
+      throw new Unsupported(st, "declare one spec function at a time: `const f = spec((x: T): number => ...)`");
+    }
+    const arrow = this.oneArg(d.initializer as ts.CallExpression);
+    if (!ts.isArrowFunction(arrow) || arrow.typeParameters || arrow.modifiers?.length) {
+      throw new Unsupported(arrow, "`spec` takes an arrow function: `spec((x: T): number => ...)`");
+    }
+    if (!arrow.type) throw new Unsupported(arrow, "spec functions need an explicit return type: `(x: T): number => ...`");
+    const returnType = this.checker.getTypeFromTypeNode(arrow.type);
+    if (!this.isNumberish(returnType) && !this.isBoolish(returnType)) {
+      throw new Unsupported(arrow.type, "spec functions return an integer or a boolean");
+    }
+    this.specs.set(d, { decl: d, arrow, tsName: d.name.text, name: dafnyName(d.name.text), module: this.module, returnType });
+  }
+
+  /**
+   * A spec function becomes a Dafny `ghost function`. Its body is a contract:
+   * exact math, and never run by JS, so it may call itself. Dafny proves that
+   * it terminates; without that, `f(n) = f(n) + 1` would prove anything.
+   */
+  private specDecl(sp: SpecInfo): string {
+    const { arrow } = sp;
+    const params = arrow.parameters.map((p) => {
+      if (!ts.isIdentifier(p.name) || p.initializer || p.questionToken || p.dotDotDotToken || !p.type) {
+        throw new Unsupported(p, "parameters must be plain `name: Type`");
+      }
+      return `${dafnyName(p.name.text)}: ${this.specType(p.type)}`;
+    });
+    const fn: FnInfo = { decl: undefined!, name: sp.name, module: sp.module, mode: "function", isVoid: false, returnType: sp.returnType, exported: false };
+    const c: Ctx = { spec: true, rename: new Map(), allowMethodCall: false, fn, neverRuns: true };
+    const header = this.mark(sp.decl.name, `ghost function ${sp.name}(${params.join(", ")}): (${RESULT}: ${this.specType(arrow.type!)})`);
+    if (!ts.isBlock(arrow.body)) {
+      return `${header}\n{\n${this.coerce(this.expr(arrow.body, c), arrow.body, sp.returnType)}\n}\n`;
+    }
+    const stmts = arrow.body.statements;
+    const n = this.contractCount(stmts);
+    const clauses = this.contractClauses(stmts.slice(0, n), c, "spec");
+    return `${header}\n${clauses.join("\n")}\n{\n${this.fnBody(stmts.slice(n), c, arrow.body)}\n}\n`;
+  }
+
+  /** The type of a spec function's parameter or result, where `number` is any integer. */
+  private specType(node: ts.TypeNode): string {
+    return node.kind === ts.SyntaxKind.NumberKeyword ? "int" : this.type(node);
+  }
+
+  private specFunction(callee: ts.Expression): SpecInfo | undefined {
+    const decl = ts.isIdentifier(callee) ? this.symbolOf(callee)?.valueDeclaration : undefined;
+    return decl && this.specs.get(decl);
+  }
+
+  /**
+   * The condition of `requires`, `invariant` or `assert`: `cond`, which JS
+   * evaluates (and ignores), or `() => cond`, which it doesn't.
+   */
+  private condition(call: ts.CallExpression, c: Ctx): string {
+    const arg = this.oneArg(call);
+    if (ts.isArrowFunction(arg)) {
+      if (ts.isBlock(arg.body) || arg.parameters.length > 0) throw new Unsupported(arg, "write the condition as `() => condition`");
+      return this.boolExpr(arg.body, c);
+    }
+    if (!c.neverRuns) this.checkEvaluated(arg);
+    return this.boolExpr(arg, c);
+  }
+
+  /**
+   * JS evaluates a contract that isn't in an arrow function, but not as it is
+   * proved: `implies(a, b)` evaluates `b` even when `a` is false, and
+   * `forall`, `exists` and spec functions return a stand-in value. So an index
+   * or a call proved safe under one of those may still throw there.
+   */
+  private checkEvaluated(cond: ts.Expression): void {
+    let standIn: string | undefined;
+    let risky: ts.Node | undefined;
+    const visit = (n: ts.Node): void => {
+      if (ts.isCallExpression(n)) {
+        const lib = this.libCall(n);
+        const spec = this.specFunction(n.expression);
+        if (lib === "forall" || lib === "exists" || lib === "implies" || spec) standIn ??= spec?.tsName ?? lib;
+        if (lib === "forall" || lib === "exists") return; // never calls its argument
+        if (this.userFunction(n.expression)) risky ??= n;
+      }
+      if (ts.isElementAccessExpression(n) && !this.harmlessRead(n)) risky ??= n;
+      ts.forEachChild(n, visit);
+    };
+    visit(cond);
+    if (standIn && risky) {
+      throw new Unsupported(
+        risky,
+        "this may throw when JS evaluates the contract: " +
+          (standIn === "implies" ? "`implies(a, b)` evaluates `b` even when `a` is false; " : `\`${standIn}(...)\` isn't computed there; `) +
+          "write the condition as an arrow function, which never runs: `() => condition`",
+      );
+    }
+  }
+
+  /** Whether \`xs[i]\` can be \`undefined\` without anything throwing. */
+  private harmlessRead(e: ts.ElementAccessExpression): boolean {
+    const t = this.typeOf(e);
+    if (this.isNumberish(t) || this.isBoolish(t)) return true;
+    let n: ts.Node = e;
+    while (ts.isParenthesizedExpression(n.parent)) n = n.parent;
+    const p = n.parent;
+    if (ts.isCallExpression(p) && p.expression !== n && this.specFunction(p.expression)) return true;
+    return (
+      ts.isBinaryExpression(p) &&
+      (p.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || p.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken)
+    );
+  }
+
   /**
    * A function becomes a Dafny `function` (usable in contracts) if its body is
    * only `const`s, `if`s and `return`s and it calls no method-style function.
@@ -1263,8 +1394,7 @@ export class Translator {
     return this.libImports.get(e.expression.text);
   }
 
-  private contractCount(decl: ts.FunctionDeclaration): number {
-    const stmts = decl.body!.statements;
+  private contractCount(stmts: readonly ts.Statement[]): number {
     let n = 0;
     while (n < stmts.length) {
       const s = stmts[n]!;
@@ -1277,7 +1407,7 @@ export class Translator {
   }
 
   private bodyWithoutContracts(decl: ts.FunctionDeclaration): ts.Statement[] {
-    return decl.body!.statements.slice(this.contractCount(decl));
+    return decl.body!.statements.slice(this.contractCount(decl.body!.statements));
   }
 
   private topConst(st: ts.VariableStatement): string {
@@ -1318,40 +1448,9 @@ export class Translator {
     const ret = fi.isVoid ? undefined : this.type(d.type!);
     const base: Ctx = { spec: true, rename: new Map(), allowMethodCall: false, fn: fi };
 
-    const clauses: string[] = [];
     const stmts = d.body!.statements;
-    const nContracts = this.contractCount(d);
-    for (const s of stmts.slice(0, nContracts)) {
-      const call = (s as ts.ExpressionStatement).expression as ts.CallExpression;
-      const kind = this.libCall(call)!;
-      const arg = this.oneArg(call);
-      if (kind === "requires") {
-        if (fi.exported) {
-          throw new Unsupported(
-            s,
-            "exported functions are called from unverified code, which tsverify can't hold to `requires`; " +
-              "accept every input instead: return `T | undefined` when there is no answer, or narrow the parameter types",
-          );
-        }
-        clauses.push(this.mark(s, `  requires ${this.boolExpr(arg, base)}`));
-      }
-      if (kind === "decreases") {
-        throw new Unsupported(s, "`decreases` on a function is for recursion, which is not in the verified subset; it belongs in loops");
-      }
-      if (kind === "ensures") {
-        if (!ts.isArrowFunction(arg) || ts.isBlock(arg.body) || arg.parameters.length > 1) {
-          throw new Unsupported(arg, "ensures takes an arrow function: ensures((r: T) => condition)");
-        }
-        const rename = new Map(base.rename);
-        const p = arg.parameters[0];
-        if (p) {
-          if (!ts.isIdentifier(p.name)) throw new Unsupported(p, "unsupported parameter");
-          if (fi.isVoid) throw new Unsupported(p, "a void function has no result to name");
-          rename.set(p.name.text, RESULT);
-        }
-        clauses.push(this.mark(s, `  ensures ${this.boolExpr(arg.body, { ...base, rename })}`));
-      }
-    }
+    const nContracts = this.contractCount(stmts);
+    const clauses = this.contractClauses(stmts.slice(0, nContracts), base, fi.exported ? "exported" : "local");
 
     const body = stmts.slice(nContracts);
     const exec: Ctx = { spec: false, rename: new Map(), allowMethodCall: false, fn: fi };
@@ -1368,6 +1467,44 @@ export class Translator {
     // it after an exhaustive `switch`).
     const end = ret && !init ? this.mark(d.body!, "assert false;") + "\n" : "";
     return this.mark(d.name!, header) + "\n" + clauses.join("\n") + "\n{\n" + init + this.stmts(body, exec) + end + "}\n";
+  }
+
+  /** The `requires`, `ensures` and `decreases` a function's body starts with. */
+  private contractClauses(stmts: readonly ts.Statement[], base: Ctx, owner: "exported" | "local" | "spec"): string[] {
+    const clauses: string[] = [];
+    for (const s of stmts) {
+      const call = (s as ts.ExpressionStatement).expression as ts.CallExpression;
+      const kind = this.libCall(call)!;
+      if (kind === "requires") {
+        if (owner === "exported") {
+          throw new Unsupported(
+            s,
+            "exported functions are called from unverified code, which tsverify can't hold to `requires`; " +
+              "accept every input instead: return `T | undefined` when there is no answer, or narrow the parameter types",
+          );
+        }
+        clauses.push(this.mark(s, `  requires ${this.condition(call, base)}`));
+      }
+      if (kind === "decreases") {
+        if (owner !== "spec") throw new Unsupported(s, "`decreases` on a function is for recursion, which is not in the verified subset; it belongs in loops and spec functions");
+        clauses.push(this.mark(s, `  decreases ${call.arguments.map((a) => this.expr(a, base)).join(", ")}`));
+      }
+      if (kind === "ensures") {
+        const arg = this.oneArg(call);
+        if (!ts.isArrowFunction(arg) || ts.isBlock(arg.body) || arg.parameters.length > 1) {
+          throw new Unsupported(arg, "ensures takes an arrow function: ensures((r: T) => condition)");
+        }
+        const rename = new Map(base.rename);
+        const p = arg.parameters[0];
+        if (p) {
+          if (!ts.isIdentifier(p.name)) throw new Unsupported(p, "unsupported parameter");
+          if (base.fn.isVoid) throw new Unsupported(p, "a void function has no result to name");
+          rename.set(p.name.text, RESULT);
+        }
+        clauses.push(this.mark(s, `  ensures ${this.boolExpr(arg.body, { ...base, rename })}`));
+      }
+    }
+    return clauses;
   }
 
   private oneArg(call: ts.CallExpression): ts.Expression {
@@ -1407,8 +1544,7 @@ export class Translator {
       return lets.join("\n") + "\n" + this.fnBody(rest, c, owner);
     }
     if (ts.isExpressionStatement(s)) {
-      const arg = this.oneArg(s.expression as ts.CallExpression);
-      return this.mark(s, `assert ${this.boolExpr(arg, { ...c, spec: true })};`) + "\n" + this.fnBody(rest, c, owner);
+      return this.mark(s, `assert ${this.condition(s.expression as ts.CallExpression, { ...c, spec: true })};`) + "\n" + this.fnBody(rest, c, owner);
     }
     if (ts.isReturnStatement(s)) {
       if (rest.length) throw new Unsupported(rest[0]!, "unreachable code after return");
@@ -1596,7 +1732,7 @@ export class Translator {
   private exprStatement(e: ts.Expression, c: Ctx): string {
     const lib = this.libCall(e);
     if (lib === "assert") {
-      return `assert ${this.boolExpr(this.oneArg(e as ts.CallExpression), { ...c, spec: true })};`;
+      return `assert ${this.condition(e as ts.CallExpression, { ...c, spec: true })};`;
     }
     if (lib === "requires" || lib === "ensures") throw new Unsupported(e, `${lib}(...) must come first in the function body`);
     if (lib === "invariant" || lib === "decreases") throw new Unsupported(e, `${lib}(...) must come first in a loop body`);
@@ -1720,6 +1856,7 @@ export class Translator {
       return ts.isArrayLiteralExpression(p.right); // a new array
     }
     if (ts.isCallExpression(p) && p.arguments.includes(id)) {
+      if (this.specFunction(p.expression)) return true; // never runs, and returns a number or boolean
       const fi = this.userFunction(p.expression);
       if (fi && !fi.isVoid && fi.returnType && !this.mayHoldArray(fi.returnType)) return true;
     }
@@ -1754,11 +1891,12 @@ export class Translator {
       const lib = this.libCall(s.expression);
       if (lib !== "invariant" && lib !== "decreases") break;
       const call = s.expression as ts.CallExpression;
+      if (lib === "decreases") call.arguments.forEach((a) => this.checkEvaluated(a));
       clauses.push(
         this.mark(
           s,
           lib === "invariant"
-            ? `  invariant ${this.boolExpr(this.oneArg(call), spec)}`
+            ? `  invariant ${this.condition(call, spec)}`
             : `  decreases ${call.arguments.map((a) => this.expr(a, spec)).join(", ")}`,
         ) + "\n",
       );
@@ -2644,6 +2782,7 @@ export class Translator {
     }
     if (renamed) return renamed;
     const decl = this.symbolOf(e)?.valueDeclaration;
+    if (decl && this.specs.has(decl)) throw new Unsupported(e, `\`${e.text}\` is a spec function: it can only be called, and only in contracts`);
     // A binding element is a name from \`for (const [i, x] of xs.entries())\`, the only pattern translated.
     if (!decl || !(ts.isParameter(decl) || ts.isVariableDeclaration(decl) || (ts.isBindingElement(decl) && decl.getSourceFile() === this.sf))) {
       throw new Unsupported(e, `\`${e.text}\` is not in the verified subset`);
@@ -2847,7 +2986,18 @@ export class Translator {
       if (!arr || !this.checker.isArrayType(this.typeOf(arr))) throw new Unsupported(e, "`findIndex` takes an array and a callback, `findIndex(xs, (x) => ...)`");
       return this.arrayMethod(e, "findIndex", e.expression, arr, rest, this.expr(arr, inner), inner, true);
     }
+    if (lib === "spec") throw new Unsupported(e, "`spec` declares a top-level constant: `const f = spec((x: T): number => ...)`");
     if (lib) throw new Unsupported(e, `${lib}(...) is only allowed as a statement`);
+
+    const sp = this.specFunction(callee);
+    if (sp) {
+      if (!c.spec) throw new Unsupported(e, `\`${sp.tsName}\` is a spec function: it only exists in contracts, JS never computes it`);
+      const args = e.arguments.map((a, i) => {
+        const p = sp.arrow.parameters[i]?.type;
+        return this.coerce(this.expr(a, inner), a, p && this.checker.getTypeFromTypeNode(p));
+      });
+      return `${this.q(sp.module, sp.name)}(${args.join(", ")})`;
+    }
 
     const fi = this.userFunction(callee);
     if (fi) {

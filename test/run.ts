@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ESLint } from "eslint";
-import { arrayOf, Bool, findIndex, indexOf, type Int, isCharBoundary, lastIndexOf, literal, type Nat, Nat as NatRange, optional, record, type SafeInt, SafeInt as SafeIntRange, Str, union } from "tsverify";
+import { arrayOf, Bool, findIndex, indexOf, type Int, isCharBoundary, lastIndexOf, literal, type Nat, Nat as NatRange, optional, record, type SafeInt, SafeInt as SafeIntRange, spec, Str, union } from "tsverify";
 import tsverifyEslint from "tsverify/eslint";
 import { isVerifiedPath, projectVerifiedFiles, proveFiles } from "../src/check.ts";
 import { runPrelude, verifyFile, verifyPrelude } from "../src/verify.ts";
@@ -31,6 +31,7 @@ import {
 import { afterLast, allSmall, anyFree, byPrice, byQtyThenPriceDesc, bySku, descending, cheapest, firstExpensive, firstIfAllNatural, firstMissingOrBig, restock, secondTurn, present, hasDuplicate, isReserved, itemCount, type Line, ordered, prices, shifted, skus, subtotals } from "../examples/callbacks.verified.ts";
 import { add as addTodo, completeAll, doneCount, evens, firstOpenTitles, halves, hasTitle, histogram, negatedFirst, open as openTodos, removeAt, type Todo } from "../examples/arrays.verified.ts";
 import { baseName, beforeSpace, brackets, column, command, csv, firstWord, greet, initial, isCommand, isoDate, label, noSpaces, parseNat, repeat, secondField, setting, spaces, tagLine, truncate } from "../examples/strings.verified.ts";
+import { countDone, firstDone, type Points, splitBill, type Task, total as totalPoints } from "../examples/specs.verified.ts";
 import { totalOf } from "../examples/caller.ts";
 import { type Action, apply, Event, biggerStep, type Box, faster, isEdit, metres, type Move, nextSlot, nudge, otherUnit, rotate, turnOf, rateLabel, reduce, replayRight, setTo, START, stepRight, toggled, Unit, unitOf, weight } from "../examples/unions.verified.ts";
 import { addOne, type Cart, Cart as CartChecker, cartTotal, cityOf, cityOrUnknown, type Customer, discount, EMPTY_CART, firstLongTag, type Item, longerOfFirstTwo, makeItem, otherTags, placeOrName, type Qty, tagCount, withCoupon, zipOf } from "../examples/records.verified.ts";
@@ -181,7 +182,7 @@ test("the prelude computes what JS computes", () => {
   cases.forEach((c, i) => assert.equal(out[i], c.js, `${c.dafny}: the model gives ${out[i]}, JS gives ${c.js}`));
 });
 
-for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts", "examples/shop.verified.ts", "examples/strings.verified.ts", "examples/arrays.verified.ts", "examples/callbacks.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts"]) {
+for (const file of ["examples/ok.verified.ts", "examples/records.verified.ts", "examples/unions.verified.ts", "examples/shop.verified.ts", "examples/strings.verified.ts", "examples/arrays.verified.ts", "examples/callbacks.verified.ts", "examples/bad.verified.ts", "examples/subset.verified.ts", "examples/specs.verified.ts", "examples/specs-bad.verified.ts", "examples/specs-subset.verified.ts"]) {
   test(`prove ${file}`, () => golden(file, verifyFile(file).diagnostics));
 }
 
@@ -373,6 +374,22 @@ test("verified array building runs as plain TypeScript", () => {
   assert.deepEqual([firstOpenTitles(list, 1 as Int<0, 100>), firstOpenTitles(list, 5 as Int<0, 100>)], [["b"], ["b", "c"]]);
   assert.deepEqual([halves(7 as Int<0, 100>), halves(100 as Int<0, 100>)], [[3, 4], [50, 50]]);
   assert.deepEqual([negatedFirst([4, 2] as unknown as Int<1, 9>[]), negatedFirst([])], [-4, undefined]);
+});
+
+test("code with spec functions in its contracts runs as plain TypeScript", () => {
+  const pts = (...xs: number[]) => xs as unknown as Points[];
+  const tasks = [false, true, true].map((done) => ({ done, points: 1 })) as unknown as Task[];
+  assert.deepEqual([totalPoints(pts(1, 2, 1000)), totalPoints([]), totalPoints(Array(1001).fill(1))], [1003, 0, undefined]);
+  assert.deepEqual([countDone(tasks), firstDone(tasks), firstDone(tasks.slice(0, 1))], [2, 1, undefined]);
+  assert.deepEqual(splitBill(100 as Points, 3 as Int<1, 100>), [34, 33, 33]);
+  assert.deepEqual(splitBill(2 as Points, 4 as Int<1, 100>), [1, 1, 0, 0]);
+});
+
+test("JS never runs a spec function, so it can't overflow the stack", () => {
+  let runs = 0;
+  const endless = spec((n: number): number => (runs++, endless(n)));
+  endless(1);
+  assert.equal(runs, 0);
 });
 
 test("verified callbacks run as plain TypeScript", () => {

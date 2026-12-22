@@ -316,6 +316,9 @@ function explainBare(
     }
     return "assertion may not hold";
   }
+  if (/prove termination|decreases (clause|expression)/.test(m)) {
+    return "may never end: each step must bring a measure closer to 0; state it with `decreases(...)`";
+  }
   // Dafny: "this invariant could not be proved to be maintained by the loop",
   // "this loop invariant could not be proved on entry".
   if (/invariant/.test(m)) {

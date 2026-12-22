@@ -237,6 +237,48 @@ the last one. JS walks the live array, so a loop that `push`es to the array it
 walks is rejected (it could walk on forever); `for…of` on a string is too, as it
 walks code points while `length` and `s[i]` count code units.
 
+### Spec functions
+
+To prove what a loop computes, say it in a contract. A spec function is a
+definition for contracts only, so it may call itself:
+
+```ts
+const sum = spec((xs: readonly Points[], n: number): number => {   // of the first n
+  requires(0 <= n && n <= xs.length);
+  return n === 0 ? 0 : sum(xs, n - 1) + xs[n - 1];
+});
+
+export function total(xs: readonly Points[]): Total | undefined {
+  ensures((r: Total | undefined) => r === undefined || r === sum(xs, xs.length));
+  if (xs.length > 1000) return undefined;
+  let t: Total = 0 as Total;
+  for (let i = 0; i < xs.length; i++) {
+    invariant(0 <= i && i <= xs.length && t <= i * 1000);
+    invariant(t === sum(xs, i));
+    t = (t + xs[i]) as Total;
+  }
+  return t;
+}
+```
+
+- `number` in its signature is any integer, with no overflow. It returns an
+  integer or a boolean, and its body is `const`, `if` and `return`, which may
+  start with `requires`, `ensures` and `decreases`. It can be exported to
+  other verified files.
+- It is proved to terminate; when Dafny can't tell why, add `decreases(...)`.
+- It is a definition, not a check: a wrong one proves the wrong thing, so
+  read it as carefully as an `ensures`.
+- JS never runs it. Verified code may only call it in contracts; unverified
+  code must not call it either, as its result has no meaning there.
+- When the solver needs a fact by induction, prove it with a loop in a
+  function of its own and call that: `pushAdds` in
+  `examples/specs.verified.ts`, which splits a bill with no cent lost.
+
+JS evaluates `requires(c)`, `invariant(c)` and `assert(c)`, and ignores the
+result. `invariant(() => c)` never runs. It is needed where evaluating `c`
+could throw, as in `implies(i > 0, xs[i - 1].ok)`, whose second part JS reads
+even when `i` is 0; tsverify reports those.
+
 ### Building arrays
 
 Parameters, fields and results are `readonly T[]`. To build an array, either
@@ -409,7 +451,7 @@ export function nudge(box: Box, m: Move): Box { … }   // takes one variant
 A `Move` is an `Event` wherever one is expected, and an `Event` narrowed to
 `"move"` is a `Move`. A record can be a variant of one union only.
 
-No recursion, direct or mutual: Dafny can prove that recursion terminates,
+No recursion, direct or mutual, outside spec functions: Dafny can prove that recursion terminates,
 but not that it fits in the JS call stack, so a valid input could still
 throw `RangeError: Maximum call stack size exceeded`. Use a loop.
 

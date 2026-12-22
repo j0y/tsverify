@@ -183,8 +183,14 @@ export const SafeInt = intRange(-9007199254740991, 9007199254740991);
 export type Nat = Int<0, 9007199254740991>;
 export const Nat = intRange(0, 9007199254740991);
 
+/**
+ * A contract's condition. As `() => condition` it never runs; written plainly,
+ * JS evaluates it and ignores the result.
+ */
+export type Condition = boolean | (() => boolean);
+
 /** Precondition. Must be at the start of a function body. */
-export function requires(_condition: boolean): void {}
+export function requires(_condition: Condition): void {}
 
 /**
  * Postcondition. Must be at the start of a function body.
@@ -196,10 +202,10 @@ export function ensures<R>(_condition: (result: R) => boolean): void {}
 export function decreases(..._measure: number[]): void {}
 
 /** Loop invariant. Must be at the start of a loop body. */
-export function invariant(_condition: boolean): void {}
+export function invariant(_condition: Condition): void {}
 
 /** Proof hint: the verifier must prove `condition` holds here. */
-export function assert(_condition: boolean): void {}
+export function assert(_condition: Condition): void {}
 
 /** Specification only: `forall((k: number) => ...)`. */
 export function forall(_p: (...xs: number[]) => boolean): boolean {
@@ -209,6 +215,16 @@ export function forall(_p: (...xs: number[]) => boolean): boolean {
 /** Specification only: `exists((k: number) => ...)`. */
 export function exists(_p: (...xs: number[]) => boolean): boolean {
   return true;
+}
+
+/**
+ * Specification only: a function for contracts, which may call itself.
+ * `const sum = spec((xs: readonly Nat[], n: number): number => n <= 0 ? 0 : ...)`
+ * `number` is any integer. The verifier proves it terminates and rejects calls
+ * outside contracts; JS never runs `_f`, so what it returns has no meaning.
+ */
+export function spec<A extends unknown[], R extends number | boolean>(_f: (...args: A) => R): (...args: A) => R {
+  return () => undefined as never;
 }
 
 /** Specification only: logical implication `a ==> b`. */
